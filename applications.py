@@ -153,6 +153,28 @@ def ensure_application(job, path=DEFAULT_DB):
         return _fetch(db, app_id)
 
 
+def resolve(ref, path=DEFAULT_DB):
+    """申请 ID / 岗位链接 / 岗位标题 → 申请记录；岗位尚无申请记录时，从岗位总库查到唯一岗位后以 draft 创建。"""
+    ref = str(ref).strip()
+    if ref.isdigit():
+        return get_application(int(ref), path)
+    if ref.startswith(('https://', 'http://')):
+        found = find_application(ref, path)
+        if found:
+            return found
+    from prepare_application import find_jobs
+    try:
+        jobs = find_jobs(ref, [Path(path)]) if Path(path).exists() else []
+    except sqlite3.OperationalError:  # 尚无岗位表
+        jobs = []
+    if not jobs:
+        raise ValueError(f'岗位总库中没有匹配岗位：{ref}（请先用 run_jobs.py 采集该岗位）')
+    if len(jobs) > 1:
+        listed = '\n'.join(f"  {j.get('company') or ''}｜{j['title']}  {j['url']}" for j in jobs[:8])
+        raise ValueError(f'有 {len(jobs)} 个岗位匹配，请改用具体链接：\n{listed}')
+    return ensure_application(jobs[0], path)
+
+
 def content_hash(questions, answers):
     data = [{'question_id': q.get('question_id'), 'text': q.get('text')} for q in questions], \
            [{'question_id': a.get('question_id'), 'answer': a.get('answer')} for a in answers]
@@ -254,6 +276,21 @@ def mark_submitted(ref, note=None, path=DEFAULT_DB):
         return _move(db, app, 'submitted', 'submit', version=app['current_version'], note=note, submitted_at=stamp)
 
 
+def log_event(ref, action, note=None, path=DEFAULT_DB):
+    """记录不改变状态的事件（如 ES 需求判断结果）。"""
+    with transaction(path) as db:
+        return _log(db, _fetch(db, ref), action, note)
+
+
+def latest_run_dir(ref, path=DEFAULT_DB):
+    """最近一次生成 ES 版本时的运行目录（含 research 等四角色输出）；没有时为 None。"""
+    with transaction(path) as db:
+        app = _fetch(db, ref)
+        row = db.execute('SELECT run_dir FROM es_versions WHERE application_id=? AND run_dir IS NOT NULL ORDER BY version DESC LIMIT 1',
+                         (app['id'],)).fetchone()
+        return row['run_dir'] if row else None
+
+
 def entered_at(ref, path=DEFAULT_DB):
     """本人在招聘平台上点击应募的时间（platform_entry 事件）；未记录时为 None。"""
     with transaction(path) as db:
@@ -351,10 +388,10 @@ def main(argv=None):
         if name == 'approve':
             cmd.add_argument('--version', type=int, help='须等于当前版本；用于防止批准了未看过的新版本')
     entered = commands.add_parser('entered', help='记录本人已在招聘平台应募（系统不代为点击）')
-    entered.add_argument('ref', help='申请 ID 或岗位链接')
+    entered.add_argument('ref', help='申请 ID、岗位链接或岗位标题（尚无申请记录时自动创建）')
     entered.add_argument('--note')
     es_url = commands.add_parser('es-url', help='手动登记 ES 入口链接')
-    es_url.add_argument('ref', help='申请 ID 或岗位链接')
+    es_url.add_argument('ref', help='申请 ID、岗位链接或岗位标题（尚无申请记录时自动创建）')
     es_url.add_argument('url')
     es_url.add_argument('--note')
     args = p.parse_args(argv)
@@ -373,11 +410,11 @@ def main(argv=None):
             app = mark_submitted(args.ref, args.note, args.db)
             print(f"已记录提交：申请 {app['id']}，版本 {app['current_version']}，{app['submitted_at']}")
         elif args.command == 'entered':
-            app = mark_entered(args.ref, args.note, args.db)
-            print(f"已记录平台应募：申请 {app['id']}，{app['updated_at']}")
+            app = mark_entered(resolve(args.ref, args.db)['id'], args.note, args.db)
+            print(f"已记录平台应募：申请 ID {app['id']}（{app['company'] or ''}｜{app['title'] or ''}），{app['updated_at']}")
         elif args.command == 'es-url':
-            app = set_es_url(args.ref, args.url, args.note, args.db)
-            print(f"已登记 ES 入口：申请 {app['id']} → {app['es_url']}")
+            app = set_es_url(resolve(args.ref, args.db)['id'], args.url, args.note, args.db)
+            print(f"已登记 ES 入口：申请 ID {app['id']}（{app['company'] or ''}｜{app['title'] or ''}）→ {app['es_url']}")
         else:
             app = (withdraw if args.command == 'withdraw' else reopen)(args.ref, args.note, args.db)
             print(f"申请 {app['id']} 当前状态：{app['status']}")

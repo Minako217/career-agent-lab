@@ -7,14 +7,16 @@
 - 只有本人选择编号后才写入 es_url，之后 es_browser.py <申请ID> 从该链接打开。
 """
 import argparse
-from datetime import datetime
+from datetime import datetime, timedelta
 import email
 from email import policy
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 import re
+import unicodedata
 import sys
 from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
 
 from bs4 import BeautifulSoup
 
@@ -29,7 +31,7 @@ MASK = '【已遮盖】'
 SECRET_LABEL = re.compile(r'(ログインID|ログインＩＤ|ユーザーID|ユーザＩＤ|会員ID|受験番号|応募者番号|マイページID|\bID\b|ＩＤ|'
                           r'パスワード|仮パスワード|初期パスワード|password|passcode|\bPW\b|暗証番号|認証コード|ワンタイム)', re.I)
 STRONG = re.compile(r'エントリーシート|ＥＳ|(?<![A-Za-z])ES(?![A-Za-z])|設問|提出|ES提出', re.I)
-MEDIUM = re.compile(r'マイページ|my ?page|本登録|ログイン|選考|手順|フロー|エントリー|応募|次のステップ|以下のURL|下記URL', re.I)
+MEDIUM = re.compile(r'マイページ|my ?page|本登録|ログイン|選考(?:フロー|ステップ|手順|について|の流れ|のご案内)|手順|フロー|エントリー|応募|次のステップ|以下のURL|下記URL', re.I)
 NEGATIVE = re.compile(r'配信停止|配信解除|unsubscribe|プライバシー|privacy|個人情報保護|お問い?合わせ|会社概要|よくある質問|faq|help', re.I)
 SOCIAL = ('facebook.com', 'twitter.com', 'x.com', 'instagram.com', 'youtube.com', 'linkedin.com', 'line.me', 'tiktok.com')
 # 常见招聘系统（ATS）域名；企业常用它们发送 ES/マイページ链接，发件人也往往是这些系统而非企业本身。
@@ -37,6 +39,9 @@ ATS = ('i-webs.jp', 'i-web.jpn.com', 'axol.jp', 'e2r.jp', 'snar.jp', 'hrmos.co',
        'greenhouse.io', 'lever.co', 'smartrecruiters.com', 'successfactors', 'mynavi.jp', 'rikunabi.com', 'recruit-mp.jp',
        'saiyo-dr.jp', 'miws.mynavi.jp', 'job.axol.jp', 'n-p.jp', 'mypage')
 PLATFORM = ('gaishishukatsu.com',)
+JOB_PAGE = re.compile(r'/recruiting_info/view/(\d+)')
+JST = ZoneInfo('Asia/Tokyo')
+ENTRY_TOLERANCE = timedelta(days=1)
 
 
 def html_text(html):
@@ -107,26 +112,36 @@ def score(url, context):
         points, reasons = points + 2, reasons + ['招聘系统域名']
     if NEGATIVE.search(context) or NEGATIVE.search(target):
         points, reasons = points - 5, reasons + ['退订/隐私/问询类链接']
-    if any(host == p or host.endswith('.' + p) for p in PLATFORM):
+    if is_platform(url):
         points, reasons = points - 1, reasons + ['招聘平台自身链接']
     return points, reasons
 
 
-def excluded(url):
-    """社交媒体和图片链接不可能是 ES 入口，直接排除（它们会继承前几行的关键词而被误加分）。"""
+def is_platform(url):
     host = (urlparse(url).hostname or '').lower()
-    return (not host or any(host == s or host.endswith('.' + s) for s in SOCIAL)
-            or re.search(r'\.(png|jpe?g|gif|svg|webp)(\?|$)', url.lower()))
+    return any(host == p or host.endswith('.' + p) for p in PLATFORM)
 
 
-def candidates(text):
+def excluded(url, job_url=None):
+    """直接排除：社交媒体、图片（会继承前几行的关键词而被误加分），以及平台推荐栏中其他岗位的详情页。"""
+    host = (urlparse(url).hostname or '').lower()
+    if not host or any(host == s or host.endswith('.' + s) for s in SOCIAL):
+        return True
+    if re.search(r'\.(png|jpe?g|gif|svg|webp)(\?|$)', url.lower()):
+        return True
+    page = JOB_PAGE.search(urlparse(url).path) if is_platform(url) else None
+    own = JOB_PAGE.search(urlparse(job_url or '').path)
+    return bool(page and (own is None or page.group(1) != own.group(1)))
+
+
+def candidates(text, job_url=None):
     """按行提取 URL；上下文取本行和前 3 个非空行（已遮盖），同一 URL 保留最高分。"""
     lines = redact(text.splitlines())
     found = {}
     for i, line in enumerate(lines):
         for match in URL.finditer(line):
             url = match.group(0).rstrip(TRAILING)
-            if excluded(url):
+            if excluded(url, job_url):
                 continue
             previous = [l.strip() for l in lines[max(0, i - 6):i] if l.strip()][-3:]
             context = '\n'.join(previous + [line.strip()])
@@ -136,45 +151,53 @@ def candidates(text):
     return sorted(found.values(), key=lambda c: (-c['score'], c['line']))
 
 
+def name_keys(company, title):
+    """匹配用核心词：公司名去掉括号分类（「ジーニー（エンジニア）」→「ジーニー」）和法人格；岗位标题按【】｜！等切成 4 字以上的片段。"""
+    keys = []
+    if company:
+        core = re.sub(r'[（(【\[].*?[）)】\]]', '', unicodedata.normalize('NFKC', company))
+        core = squash(re.sub(r'株式会社|有限会社|合同会社|グループ|ホールディングス|\b(inc|ltd|co|corp)\b\.?', '', core, flags=re.I))
+        if len(core) >= 2:
+            keys.append(core)
+    if title:
+        parts = re.split(r'[【】\[\]｜|！!？?／/・、。:：\s]+', unicodedata.normalize('NFKC', title))
+        keys += [squash(p) for p in parts if len(squash(p)) >= 4]
+    return [k.casefold() for k in keys]
+
+
 def relevance(message, app, entered=None):
-    """检查邮件是否属于该申请：标题/正文是否出现公司名或岗位名、邮件日期是否早于平台应募时间。"""
+    """检查邮件是否属于该申请：标题/正文是否出现公司名或岗位名的核心词、邮件是否明显早于平台应募记录。
+
+    应募记录常在收到确认信后才补记，因此只在邮件早于记录超过 ENTRY_TOLERANCE 时警告。
+    """
     haystack = squash(message['subject'] + message['text']).casefold()
     warnings = []
-    names = [n for n in (app.get('company'), app.get('title')) if n]
-    if names and not any(squash(n).casefold() in haystack for n in names):
-        warnings.append(f"邮件中未出现公司名或岗位名（{' / '.join(names)}），请确认是否为该岗位的邮件")
+    keys = name_keys(app.get('company'), app.get('title'))
+    if keys and not any(k in haystack for k in keys):
+        names = ' / '.join(n for n in (app.get('company'), app.get('title')) if n)
+        warnings.append(f"邮件中未出现公司名或岗位名（{names}），请确认是否为该岗位的邮件")
     if entered and message['date']:
-        if message['date'] < datetime.fromisoformat(entered):
-            warnings.append(f"邮件日期 {message['date'].isoformat()} 早于平台应募记录 {entered}")
+        if message['date'] < datetime.fromisoformat(entered) - ENTRY_TOLERANCE:
+            warnings.append(f"邮件日期 {message['date'].astimezone(JST):%Y-%m-%d %H:%M} 比平台应募记录 {entered[:16]} 早一天以上")
     return warnings
-
-
-def resolve_application(ref, db):
-    """申请 ID 或岗位链接；岗位链接尚无申请记录时，从岗位总库查到后创建。"""
-    try:
-        return apps.get_application(ref, db)
-    except ValueError:
-        if not str(ref).startswith(('https://', 'http://')):
-            raise
-    from prepare_application import find_jobs
-    jobs = find_jobs(ref, [Path(db)]) if Path(db).exists() else []
-    if not jobs:
-        raise ValueError(f'岗位总库中没有该链接：{ref}')
-    return apps.ensure_application(jobs[0], db)
 
 
 def intake(ref, message, db=DEFAULT_DB, prompt=input, out=print, limit=8):
     """显示候选链接，等待本人选择；选择后登记 es_url 并返回申请记录，跳过时返回 None。"""
-    app = resolve_application(ref, db)
+    app = apps.resolve(ref, db)
     out(f"申请 {app['id']}：{app['company'] or ''} {app['title'] or ''}")
     if message['subject'] or message['sender']:
-        out(f"邮件：{message['subject']}｜{message['sender']}｜{message['date'] or '日期未知'}")
+        date = f"{message['date'].astimezone(JST):%Y-%m-%d %H:%M}" if message['date'] else '日期未知'
+        out(f"邮件：{message['subject']}｜{message['sender']}｜{date}")
     for warning in relevance(message, app, apps.entered_at(app['id'], db)):
         out(f'⚠ {warning}')
-    found = [c for c in candidates(message['text']) if c['score'] > -3][:limit]
+    found = [c for c in candidates(message['text'], app['job_url']) if c['score'] > -3][:limit]
     if not found:
         out('未找到可用链接。若邮件中只有「こちら」等文字链接，请改用 .eml 文件（含 HTML 部分）。')
         return None
+    if all(is_platform(c['url']) or c['score'] <= 0 for c in found):
+        out('ℹ 这封邮件里没有指向企业招聘系统的链接，像是招聘平台的应募确认信。'
+            'ES 链接通常在企业（或其招聘系统）随后发来的邮件里；也可以先打开下面的平台链接查看应募后的说明。')
     for n, c in enumerate(found, 1):
         out(f"\n[{n}] 得分 {c['score']}（{'、'.join(c['reasons']) or '无关键词'}）\n    {c['url']}")
         out('    ' + c['context'].replace('\n', '\n    '))
@@ -193,7 +216,7 @@ def intake(ref, message, db=DEFAULT_DB, prompt=input, out=print, limit=8):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('ref', help='申请 ID 或岗位链接')
+    parser.add_argument('ref', help='申请 ID、岗位链接或岗位标题（尚无申请记录时自动创建）')
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument('--eml', type=Path, help='邮件客户端另存的 .eml 文件（推荐，含 HTML 链接）')
     source.add_argument('--text', type=Path, help='保存了邮件正文的文本文件')

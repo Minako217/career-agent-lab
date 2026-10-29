@@ -79,6 +79,37 @@ class ExtractionTests(unittest.TestCase):
         self.assertIn('こちら <https://fixture.i-webs.jp/2027/es/>', message['text'])
 
 
+PLATFORM_MAIL = '''このたびは、Engineer本選考にご応募いただきありがとうございます。
+今回のエントリーについては、下記よりご確認いただけます。
+エントリー名：【フィクスチャグループ】Engineer本選考エントリー
+https://gaishishukatsu.com/event
+
+「同じ職種のおすすめ募集情報」
+■ Other Co（エンジニア）
+締切：2026/11/20
+28卒_本選考 <https://gaishishukatsu.com/recruiting_info/view/999?utm_source=gaishishukatsu&utm_medium=dm>
+
+株式会社フィクスチャ　人事部
+URL ：http://www.fixture.test/
+'''
+
+
+class PlatformMailTests(unittest.TestCase):
+    def test_platform_confirmation_mail(self):
+        app = {'company': 'フィクスチャ（エンジニア）', 'title': '【フィクスチャグループ】3年で成長！AI開発 Engineer本選考',
+               'job_url': 'https://gaishishukatsu.com/recruiting_info/view/1'}
+        self.assertEqual(mi.name_keys(app['company'], None), ['フィクスチャ'])
+        message = {'subject': '【株式会社フィクスチャ】ご応募ありがとうございます', 'sender': '', 'text': PLATFORM_MAIL,
+                   'date': mi.datetime.fromisoformat('2026-10-29T05:41:00+00:00')}
+        # 收到确认信几分钟后才补记应募：不警告。
+        self.assertEqual(mi.relevance(message, app, '2026-10-29T14:47:09+09:00'), [])
+        urls = [c['url'] for c in mi.candidates(PLATFORM_MAIL, app['job_url'])]
+        self.assertEqual(urls[0], 'https://gaishishukatsu.com/event')
+        self.assertFalse(any('recruiting_info/view/999' in u for u in urls))
+        own = 'https://gaishishukatsu.com/recruiting_info/view/1'
+        self.assertFalse(mi.excluded(own, app['job_url']))
+
+
 class IntakeTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -115,9 +146,14 @@ class IntakeTests(unittest.TestCase):
                  'date': mi.datetime.fromisoformat('2020-01-01T00:00:00+09:00')}
         _, output = self.run_intake(other, '')
         self.assertIn('未出现公司名或岗位名', output)
-        self.assertIn('早于平台应募记录', output)
+        self.assertIn('早一天以上', output)
         _, output = self.run_intake(mi.read_message(text=PLAIN), '')
         self.assertNotIn('⚠', output)
+        self.assertNotIn('ℹ', output)  # 有招聘系统链接时不提示「平台确认信」
+
+    def test_platform_only_mail_gets_hint(self):
+        _, output = self.run_intake(mi.read_message(text=PLATFORM_MAIL), '')
+        self.assertIn('应募确认信', output)
 
 
 class ApplicationEventTests(unittest.TestCase):

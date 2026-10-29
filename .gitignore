@@ -11,3 +11,6 @@ data/*.sqlite3-shm
 data/web/
 data/acceptance/
 previews/*/jobs_preview.sqlite3
+
+# 本地邮件（含个人信息与登录凭据）不入版本库
+*.eml

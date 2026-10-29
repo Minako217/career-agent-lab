@@ -75,11 +75,26 @@ def parse_json(response):
         raise ValueError(f"模型输出不是有效 JSON：{response.output_text[:200]!r}") from error
 
 
-def request_once(client, config, input_text, *, max_output_tokens=128, images=None, schema=None, effort=None):
+def searched_urls(response):
+    """返回网页搜索过程中实际打开的页面和搜索结果来源 URL（去重保序）；来源列表需请求时 include=["web_search_call.action.sources"]。
+
+    结构化输出模式下回答不带 url_citation 注释，因此用它核对模型给出的链接确实出现在搜索过程中。
+    """
+    urls = []
+    for item in getattr(response, "output", None) or []:
+        if getattr(item, "type", None) != "web_search_call":
+            continue
+        action = getattr(item, "action", None)
+        found = [getattr(action, "url", None)] + [getattr(s, "url", None) for s in getattr(action, "sources", None) or []]
+        urls += [u for u in found if u and u not in urls]
+    return urls
+
+
+def request_once(client, config, input_text, *, max_output_tokens=128, images=None, schema=None, effort=None, tools=None, include=None):
     """统一请求边界：接收客户端、配置、提示词和输出上限，先拒绝空输入，再请求模型；仅返回已完成且有文本的响应，其余情况抛错。
 
     schema 为 json_schema() 的返回值时，启用结构化输出，模型只能返回符合该结构的 JSON；
-    effort 覆盖配置中的推理强度。
+    effort 覆盖配置中的推理强度；tools 传入 Responses API 工具（如 [{"type": "web_search"}]），include 请求额外输出字段。
     """
     if not isinstance(input_text, str) or not input_text.strip():
         raise ValueError("模型输入必须为非空字符串")
@@ -95,6 +110,10 @@ def request_once(client, config, input_text, *, max_output_tokens=128, images=No
             content.append({"type":"input_image", "detail":"high", "image_url":f"data:{mime};base64,{encoded}"})
         payload = [{"role":"user", "content":content}]
     options = {}
+    if tools:
+        options["tools"] = tools
+    if include:
+        options["include"] = include
     if schema is not None:
         options["text"] = {"format": {"type": "json_schema", "strict": True, **schema}}
     response = client.responses.create(

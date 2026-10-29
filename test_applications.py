@@ -98,6 +98,31 @@ class StateMachineTests(unittest.TestCase):
             self.assertEqual(apps.main(['--db', str(self.db), 'submitted', 'https://platform.test/job/1']), 0)
 
 
+class ResolveTests(unittest.TestCase):
+    def test_creates_from_job_database_by_url_or_unique_title(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as t:
+            db = Path(t) / 'jobs.sqlite3'
+            with self.assertRaisesRegex(ValueError, '没有匹配岗位'):
+                apps.resolve('https://platform.test/job/1', db)
+            with sqlite3.connect(db) as conn:
+                conn.execute('CREATE TABLE jobs (url TEXT, title TEXT, company TEXT)')
+                conn.executemany('INSERT INTO jobs VALUES (?,?,?)', [
+                    ('https://platform.test/job/1', 'Engineer', 'Fixture Co'),
+                    ('https://platform.test/job/2', 'Data Engineer', 'Other Co'),
+                    ('https://platform.test/job/3', 'Data Engineer Intern', 'Third Co')])
+            conn.close()
+            app = apps.resolve('https://platform.test/job/1', db)
+            self.assertEqual((app['company'], app['status']), ('Fixture Co', 'draft'))
+            self.assertEqual(apps.resolve(str(app['id']), db)['id'], app['id'])
+            self.assertEqual(apps.resolve('Engineer', db)['id'], app['id'])  # 标题完全一致优先
+            with self.assertRaisesRegex(ValueError, '2 个岗位匹配'):
+                apps.resolve('Data', db)
+            with patch('builtins.print'):
+                self.assertEqual(apps.main(['--db', str(db), 'entered', 'https://platform.test/job/2']), 0)
+            self.assertEqual(len(apps.list_applications(path=db)), 2)
+
+
 class PrepareIntegrationTests(unittest.TestCase):
     def test_submitted_application_blocks_new_run_before_model_call(self):
         import prepare_application as prep

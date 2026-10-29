@@ -24,7 +24,8 @@ run_jobs.py ──► data/jobs_master.sqlite3 ◄── profile_manager.py（�
 | 岗位推荐 | `.venv/bin/python recommend_jobs.py --allow-profile-api-transfer` | 同上 |
 | 岗位分析 + ES 草稿 | `.venv/bin/python prepare_application.py "岗位标题或链接" --run` | [docs/APPLICATION_WORKFLOW.md](docs/APPLICATION_WORKFLOW.md) |
 | 审核与申请状态 | `.venv/bin/python applications.py list` | 见下文 |
-| 从应募邮件登记 ES 入口 | `.venv/bin/python mail_intake.py 1 --eml 邮件.eml` | 见下文「读取登录后的 ES 页面」 |
+| 判断是否要写 ES、找官网入口 | `.venv/bin/python es_locator.py "岗位名或外资就活链接"` | 见下文「读取登录后的 ES 页面」 |
+| 从应募邮件登记 ES 入口（备用） | `.venv/bin/python mail_intake.py 1 --eml 邮件.eml` | 见下文「读取登录后的 ES 页面」 |
 | 打开 ES 页面（本人登录） | `.venv/bin/python es_browser.py 1` | 见下文「读取登录后的 ES 页面」 |
 | 单份本地 JD 解读（原四角色入口） | `.venv/bin/python main.py --jd data/sample_jd.md` | [docs/LEARNING_LOG.md](docs/LEARNING_LOG.md) |
 
@@ -53,12 +54,26 @@ draft → pending_review ⇄ revised → approved → filled → submitted（终
 
 ## 读取登录后的 ES 页面（阶段 2，开发中）
 
-外资就活等平台应募后不会跳转到 ES，ES 链接在企业（或其招聘系统）发来的邮件里。流程：
+```bash
+.venv/bin/python es_locator.py "https://gaishishukatsu.com/recruiting_info/view/14713"   # 也可岗位名或申请 ID
+.venv/bin/python es_browser.py 1                         # 从登记的入口打开，本人登录后读取
+```
+
+`es_locator.py`（主流程）：
+- 在岗位总库中定位岗位（没有申请记录时自动创建），取 JD 中的「選考フロー」段落。
+- 规则初判 + 模型判断，结果取更保守的一方，并附 JD 原文依据（模型依据不在原文中时只用规则）：
+  - **需要 ES**：明确写了 ES / エントリーシート / 設問；
+  - **可能需要**：只写了書類提出 / 書類選考 / 応募書類（如ジーニー），仍会去官网找入口，以登录后的实际页面为准；
+  - **未提到**：有选考流程但没有书面材料 → 输出「大概率不用写 ES」，不做搜索；
+  - **无法判断**：JD 中没有选考流程 → 询问是否仍要搜索。
+- 需要时用 OpenAI 网页搜索找官网新卒采用页、エントリー/マイページ入口；模型给出的链接必须在搜索过程中出现过或能被程序直接访问，否则丢弃；官网域名、招聘系统域名、页面含公司名加分。
+- 本人选编号后登记 `es_url`；`--judge-only` 只做判断。每次 1～2 次模型调用（约 3 万 tokens，含搜索），不发送个人资料。
+
+`mail_intake.py`（备用：企业只通过邮件发送マイページ链接时）：
 
 ```bash
 .venv/bin/python applications.py entered 1               # 本人在平台点击应募后记录（系统不代为应募）
 .venv/bin/python mail_intake.py 1 --eml 邮件.eml          # 也可 --text 正文.txt 或 --paste
-.venv/bin/python es_browser.py 1                         # 申请 ID；也可给岗位链接或 ES 页面链接
 ```
 
 `mail_intake.py`：
@@ -109,6 +124,7 @@ python3 -m venv .venv
 main.py / agents.py / prompts.py / *_output.py / storage.py   四角色流程与输出校验
 llm.py                 模型配置、客户端、请求、结构化输出
 es_writer.py           ES 入口候选、题目抽取、逐题起草
+es_locator.py          判断是否需要 ES（引用 JD 原文）、网页搜索官网新卒エントリー入口并核对
 mail_intake.py         从应募邮件提取 ES/マイページ候选链接（规则打分、遮盖登录信息）
 es_browser.py          持久化浏览器会话、页面类型判断、本人导航下的读取循环
 prepare_application.py 岗位定位 → 四角色 + ES → 登记申请版本
