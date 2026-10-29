@@ -232,20 +232,25 @@ def run(ref, db=DEFAULT_DB, client=None, config=None, prompt=input, out=print, f
     candidates = verify(found, seen, job, fetcher)
     result['candidates'] = candidates
     if not candidates:
-        out('没有找到可确认的入口。可以手动登记：applications.py es-url <ID> <URL>')
-        return result
+        out('没有找到可确认的入口。')
     for n, c in enumerate(candidates, 1):
         out(f"\n[{n}] 得分 {c['score']}｜{c['kind']}｜{c['label']}\n    {c['url']}\n    {c['title'] or ''}（{'、'.join(c['reasons'])}）")
-    choice = prompt('\n输入编号登记为 ES 入口（回车跳过）：').strip()
+    ask = '输入编号，或' if candidates else ''
+    choice = prompt(f'\n{ask}直接粘贴实际的 ES 填写页面链接（回车跳过）：').strip()
     if not choice:
         out('未登记。')
         return result
-    if not choice.isdigit() or not 1 <= int(choice) <= len(candidates):
-        raise ValueError(f'编号无效：{choice}')
-    picked = candidates[int(choice) - 1]
-    apps.set_es_url(app['id'], picked['url'], f"官网搜索：{picked['label']}", db)
-    result['es_url'] = picked['url']
-    out(f"已登记 ES 入口：{picked['url']}\n下一步：.venv/bin/python es_browser.py {app['id']}")
+    if choice.startswith(('https://', 'http://')):
+        # 搜索结果常停在采用首页或募集一览；本人提供的实际 ES 页面优先。
+        url, note = choice, '本人提供的 ES 填写页面'
+    elif choice.isdigit() and 1 <= int(choice) <= len(candidates):
+        picked = candidates[int(choice) - 1]
+        url, note = picked['url'], f"官网搜索：{picked['label']}"
+    else:
+        raise ValueError(f'请输入候选编号或 http(s) 链接：{choice}')
+    apps.set_es_url(app['id'], url, note, db)
+    result['es_url'] = url
+    out(f"已登记 ES 入口：{url}\n下一步：.venv/bin/python es_browser.py {app['id']}")
     return result
 
 

@@ -135,6 +135,25 @@ class RunTests(unittest.TestCase):
         self.assertEqual(search_call['tools'], [{'type': 'web_search'}])
         self.assertNotIn('profile', json.dumps(search_call, ensure_ascii=False).lower())
 
+    def test_pasted_url_overrides_candidates(self):
+        es_page = 'https://public.n-ats.hrmos.co/fixture/jobs/123/apply'
+        for found in ([{'url': 'https://fixture.co.jp/recruit/', 'label': '新卒採用', 'kind': 'recruit_top'}], []):
+            client = client_with(
+                response({'verdict': 'possible', 'evidence': '書類提出', 'steps': [], 'reason': ''}),
+                response({'official_site': 'https://fixture.co.jp/', 'note': '', 'candidates': found},
+                         search=['https://fixture.co.jp/recruit/']))
+            lines = []
+            result = el.run(JOB['url'], self.db, client, {'model': 'm'}, prompt=lambda _: es_page, out=lines.append,
+                            fetcher=lambda url: page('株式会社フィクスチャ'))
+            self.assertEqual(result['es_url'], es_page)
+        events = apps.history(result['application']['id'], self.db)['events']
+        self.assertEqual(events[-1]['note'], '本人提供的 ES 填写页面')
+        with self.assertRaisesRegex(ValueError, '候选编号或'):
+            el.run(JOB['url'], self.db, client_with(
+                response({'verdict': 'possible', 'evidence': '書類提出', 'steps': [], 'reason': ''}),
+                response({'official_site': '', 'note': '', 'candidates': []})),
+                {'model': 'm'}, prompt=lambda _: 'abc', out=lambda *_: None)
+
     def test_not_mentioned_stops_without_search(self):
         with sqlite3.connect(self.db) as conn:
             conn.execute('UPDATE jobs SET full_jd=?', ('## 選考フロー\n面接\n▽\n内定',))
