@@ -26,6 +26,7 @@ class ClassifyTests(unittest.TestCase):
     def test_priority_and_confirm_detection(self):
         self.assertEqual(eb.classify([frame(editable=3, password=True, captcha=True)]), 'captcha')
         self.assertEqual(eb.classify([frame(editable=3), frame(password=True)]), 'login')
+        self.assertEqual(eb.classify([frame(editable=12, password=True)]), 'form')  # 含「设置密码」的注册表单
         self.assertEqual(eb.classify([frame(), frame(editable=1)]), 'form')
         self.assertEqual(eb.classify([frame(buttons=['戻る', '送信する'], text='以下の内容でよろしいですか')]), 'confirm')
         # 只有「送信」按钮、没有确认语境时不判为确认页。

@@ -5,7 +5,7 @@
 - 程序不读取 cookie、不触碰密码框、不处理验证码，也不点击页面上的任何按钮；
 - 遇到确认/送信页面立即停止采集。
 
-本步骤只判断页面类型并记录 URL/标题；字段采集（DOM 快照）在后续步骤接入 on_capture。
+读取时由 es_capture 采集字段结构（不含字段值），快照与截图保存在 ../.career-os/es_snapshots。
 """
 import argparse
 import json
@@ -39,6 +39,7 @@ INSPECT_FRAME_JS = r'''() => {
 }'''
 
 SUBMIT_WORDS = ('送信', '提出', '確定', '登録', '応募する', 'エントリーする', 'submit', 'send', '提交')
+LOGIN_MAX_FIELDS = 3
 CONFIRM_WORDS = ('確認', 'confirm', '内容をご確認', '以下の内容')
 
 
@@ -46,9 +47,10 @@ def classify(frames):
     """由各 frame 的检查结果判断页面类型：captcha > login > form > confirm > other。"""
     if any(f['captcha'] for f in frames):
         return 'captcha'
-    if any(f['password'] for f in frames):
-        return 'login'
     editable = sum(f['editable'] for f in frames)
+    # 登录页只有 ID 等少量字段；マイページ注册/应募表单也可能含「设置密码」，字段多时按表单处理。
+    if any(f['password'] for f in frames) and editable <= LOGIN_MAX_FIELDS:
+        return 'login'
     if editable:
         return 'form'
     buttons = ' '.join(b for f in frames for b in f['buttons']).casefold()
@@ -210,10 +212,11 @@ def main(argv=None):
     if app and not app['es_url']:
         print(f"尚未登记 ES 入口，先打开岗位页面；可先运行 es_locator.py {app['id']} 查找入口。")
     print('打开：', url)
+    from es_capture import on_capture_for
     try:
         with EsBrowser(args.profile_dir) as browser:
             browser.open(url)
-            captures = capture_loop(browser)
+            captures = capture_loop(browser, on_capture=on_capture_for(app['id'] if app else None))
     except RuntimeError as error:
         print('操作未执行：', error)
         return 1

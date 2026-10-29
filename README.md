@@ -88,7 +88,9 @@ draft → pending_review ⇄ revised → approved → filled → submitted（终
 - 本人在窗口中登录、导航；终端中回车=读取当前页，`n`=之后的读取记为下一页，`q`=结束。
 - 登录页、验证码会提示本人处理；遇到确认/送信页立即停止。程序不点击任何按钮、不读取 cookie 和字段内容。
 - 登录状态保存在 `../.career-os/browser-profile`（权限 700，不进 git），下次无需重新登录。
-- 当前只判断页面类型并记录 URL/标题；字段与题目采集在后续步骤加入。
+- 读取时采集所有 frame 的字段结构：标签（label / aria / 表格表头 / dt / 前置文字等多级回退）、必填、字数限制（maxlength 或「400字以内」「残り○文字」「300 words」）、选项、定位器（id → name → CSS 路径，并检查唯一性）。
+- 字段按规则分为作文 / 个人信息 / 选择 / 短文本 / 未识别，终端列出作文题候选；不读取字段值，password、hidden、file 字段跳过。
+- 快照 JSON 与整页截图保存在 `../.career-os/es_snapshots/app<ID>/`（目录 700、文件 600），本步骤不调用模型。
 
 ## 环境
 
@@ -128,6 +130,7 @@ link_rules.py          ES 入口链接共用规则：URL 提取、打分、排�
 db_migrations.py       按组件记录的数据库结构版本与迁移
 es_locator.py          判断是否需要 ES（引用 JD 原文）、网页搜索官网新卒エントリー入口并核对
 mail_intake.py         从应募邮件提取 ES/マイページ候选链接（规则打分、遮盖登录信息）
+es_capture.py          ES 页面 DOM 采集：字段结构、字数限制、定位器、分类与本地快照
 es_browser.py          持久化浏览器会话、页面类型判断、本人导航下的读取循环
 prepare_application.py 岗位定位 → 四角色 + ES → 登记申请版本
 applications.py        申请状态、ES 版本、事件日志
