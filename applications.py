@@ -110,6 +110,16 @@ def _move(db, app, to_status, action, *, version=None, note=None, **fields):
     return dict(app, **fields)
 
 
+def _log(db, app, action, note=None, **fields):
+    """不改变状态的事件（平台申请、登记 ES 入口）；可同时更新申请记录字段。"""
+    fields['updated_at'] = now()
+    db.execute('UPDATE applications SET ' + ','.join(f'{k}=?' for k in fields) + ' WHERE id=?',
+               [*fields.values(), app['id']])
+    db.execute('INSERT INTO application_events(application_id,action,from_status,to_status,note,at) VALUES (?,?,?,?,?,?)',
+               (app['id'], action, app['status'], app['status'], note, fields['updated_at']))
+    return dict(app, **fields)
+
+
 def get_application(ref, path=DEFAULT_DB):
     with transaction(path) as db:
         return _fetch(db, ref)
@@ -244,6 +254,39 @@ def mark_submitted(ref, note=None, path=DEFAULT_DB):
         return _move(db, app, 'submitted', 'submit', version=app['current_version'], note=note, submitted_at=stamp)
 
 
+def entered_at(ref, path=DEFAULT_DB):
+    """本人在招聘平台上点击应募的时间（platform_entry 事件）；未记录时为 None。"""
+    with transaction(path) as db:
+        app = _fetch(db, ref)
+        row = db.execute("SELECT at FROM application_events WHERE application_id=? AND action='platform_entry' ORDER BY id LIMIT 1",
+                         (app['id'],)).fetchone()
+        return row['at'] if row else None
+
+
+def mark_entered(ref, note=None, path=DEFAULT_DB):
+    """记录本人已在招聘平台（如外资就活）应募；系统不代为点击，重复记录直接报错，提醒可能重复应募。"""
+    with transaction(path) as db:
+        app = _fetch(db, ref)
+        if app['status'] == 'withdrawn':
+            raise ValueError(f"申请 {app['id']} 已放弃，请先 reopen")
+        done = db.execute("SELECT at FROM application_events WHERE application_id=? AND action='platform_entry'",
+                          (app['id'],)).fetchone()
+        if done:
+            raise ValueError(f"申请 {app['id']} 已于 {done['at']} 记录过平台应募")
+        return _log(db, app, 'platform_entry', note)
+
+
+def set_es_url(ref, url, note=None, path=DEFAULT_DB):
+    """登记 ES 入口（如申请完成邮件中的マイページ链接）；es_browser.py 以它为起始页。"""
+    if not str(url).startswith(('https://', 'http://')):
+        raise ValueError(f'ES 入口必须是 http(s) 链接：{url}')
+    with transaction(path) as db:
+        app = _fetch(db, ref)
+        if app['status'] == 'submitted':
+            raise ValueError(f"申请 {app['id']} 已提交，不再修改 ES 入口")
+        return _log(db, app, 'set_es_url', note or url, es_url=url)
+
+
 def withdraw(ref, note=None, path=DEFAULT_DB):
     with transaction(path) as db:
         app = _fetch(db, ref)
@@ -307,6 +350,13 @@ def main(argv=None):
         cmd.add_argument('--note')
         if name == 'approve':
             cmd.add_argument('--version', type=int, help='须等于当前版本；用于防止批准了未看过的新版本')
+    entered = commands.add_parser('entered', help='记录本人已在招聘平台应募（系统不代为点击）')
+    entered.add_argument('ref', help='申请 ID 或岗位链接')
+    entered.add_argument('--note')
+    es_url = commands.add_parser('es-url', help='手动登记 ES 入口链接')
+    es_url.add_argument('ref', help='申请 ID 或岗位链接')
+    es_url.add_argument('url')
+    es_url.add_argument('--note')
     args = p.parse_args(argv)
     try:
         if args.command == 'list':
@@ -322,6 +372,12 @@ def main(argv=None):
         elif args.command == 'submitted':
             app = mark_submitted(args.ref, args.note, args.db)
             print(f"已记录提交：申请 {app['id']}，版本 {app['current_version']}，{app['submitted_at']}")
+        elif args.command == 'entered':
+            app = mark_entered(args.ref, args.note, args.db)
+            print(f"已记录平台应募：申请 {app['id']}，{app['updated_at']}")
+        elif args.command == 'es-url':
+            app = set_es_url(args.ref, args.url, args.note, args.db)
+            print(f"已登记 ES 入口：申请 {app['id']} → {app['es_url']}")
         else:
             app = (withdraw if args.command == 'withdraw' else reopen)(args.ref, args.note, args.db)
             print(f"申请 {app['id']} 当前状态：{app['status']}")

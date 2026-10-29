@@ -24,6 +24,8 @@ run_jobs.py ──► data/jobs_master.sqlite3 ◄── profile_manager.py（�
 | 岗位推荐 | `.venv/bin/python recommend_jobs.py --allow-profile-api-transfer` | 同上 |
 | 岗位分析 + ES 草稿 | `.venv/bin/python prepare_application.py "岗位标题或链接" --run` | [docs/APPLICATION_WORKFLOW.md](docs/APPLICATION_WORKFLOW.md) |
 | 审核与申请状态 | `.venv/bin/python applications.py list` | 见下文 |
+| 从应募邮件登记 ES 入口 | `.venv/bin/python mail_intake.py 1 --eml 邮件.eml` | 见下文「读取登录后的 ES 页面」 |
+| 打开 ES 页面（本人登录） | `.venv/bin/python es_browser.py 1` | 见下文「读取登录后的 ES 页面」 |
 | 单份本地 JD 解读（原四角色入口） | `.venv/bin/python main.py --jd data/sample_jd.md` | [docs/LEARNING_LOG.md](docs/LEARNING_LOG.md) |
 
 ## 申请状态
@@ -48,6 +50,30 @@ draft → pending_review ⇄ revised → approved → filled → submitted（终
 ```
 
 上传修改稿（txt/docx）和自动填写提交属于后续阶段，尚未实现。
+
+## 读取登录后的 ES 页面（阶段 2，开发中）
+
+外资就活等平台应募后不会跳转到 ES，ES 链接在企业（或其招聘系统）发来的邮件里。流程：
+
+```bash
+.venv/bin/python applications.py entered 1               # 本人在平台点击应募后记录（系统不代为应募）
+.venv/bin/python mail_intake.py 1 --eml 邮件.eml          # 也可 --text 正文.txt 或 --paste
+.venv/bin/python es_browser.py 1                         # 申请 ID；也可给岗位链接或 ES 页面链接
+```
+
+`mail_intake.py`：
+- 推荐用邮件客户端「另存为 .eml」：会自动解码日文编码，纯文本部分没有链接（只有「こちら」）时会从 HTML 部分取链接。
+- 按上下文关键词（エントリーシート/提出、マイページ/選考フロー）和常见招聘系统域名给候选链接打分；退订、隐私、问询类链接降分，社交媒体和图片链接直接排除。
+- 显示前遮盖 ログインID/パスワード 等登录信息；不调用模型，事件日志只记录邮件标题和日期。
+- 邮件中没有该公司名/岗位名，或邮件早于 `entered` 记录时会给出警告；输入编号后才登记 `es_url`，回车跳过。也可用 `applications.py es-url 1 <URL>` 手动登记。
+
+`es_browser.py`：
+
+- 打开可见的 Chromium 窗口，起始页依次取：已登记的 ES 入口 → 岗位页面中的エントリー类链接 → 岗位页面。
+- 本人在窗口中登录、导航；终端中回车=读取当前页，`n`=之后的读取记为下一页，`q`=结束。
+- 登录页、验证码会提示本人处理；遇到确认/送信页立即停止。程序不点击任何按钮、不读取 cookie 和字段内容。
+- 登录状态保存在 `../.career-os/browser-profile`（权限 700，不进 git），下次无需重新登录。
+- 当前只判断页面类型并记录 URL/标题；字段与题目采集在后续步骤加入。
 
 ## 环境
 
@@ -75,7 +101,7 @@ python3 -m venv .venv
 .venv/bin/python -m unittest discover -p "test_*.py"
 ```
 
-测试只用合成数据和模拟模型响应，不访问网络、不调用 API。
+测试只用合成数据、模拟模型响应和 `test_fixtures/` 下的本地页面（无界面 Chromium，仅访问 127.0.0.1），不访问外网、不调用 API。
 
 ## 目录
 
@@ -83,6 +109,8 @@ python3 -m venv .venv
 main.py / agents.py / prompts.py / *_output.py / storage.py   四角色流程与输出校验
 llm.py                 模型配置、客户端、请求、结构化输出
 es_writer.py           ES 入口候选、题目抽取、逐题起草
+mail_intake.py         从应募邮件提取 ES/マイページ候选链接（规则打分、遮盖登录信息）
+es_browser.py          持久化浏览器会话、页面类型判断、本人导航下的读取循环
 prepare_application.py 岗位定位 → 四角色 + ES → 登记申请版本
 applications.py        申请状态、ES 版本、事件日志
 profile_manager.py     个人档案导入/确认/缺口检查
