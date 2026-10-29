@@ -20,7 +20,8 @@ from pathlib import Path
 import sqlite3
 from zoneinfo import ZoneInfo
 
-from job_database import DEFAULT_DB, canonical_url
+from db_migrations import migrate
+from job_database import DEFAULT_DB, canonical_url, find_jobs
 
 STATUSES = ('draft', 'pending_review', 'revised', 'approved', 'filled', 'submitted', 'withdrawn')
 TRANSITIONS = {
@@ -41,9 +42,8 @@ def now():
     return datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds')
 
 
-def initialize(db):
-    """建表（幂等）。applications 以规范化岗位 URL 唯一；版本号在同一申请内递增。"""
-    db.execute('PRAGMA foreign_keys=ON')
+def _v1_initial(db):
+    """版本 1：申请、ES 版本、事件日志（与引入迁移前的结构相同；对旧库幂等）。"""
     db.execute('''CREATE TABLE IF NOT EXISTS applications (
         id INTEGER PRIMARY KEY,
         job_url TEXT NOT NULL UNIQUE,
@@ -74,6 +74,15 @@ def initialize(db):
     db.execute('CREATE INDEX IF NOT EXISTS applications_status ON applications(status)')
 
 
+MIGRATIONS = [_v1_initial]
+
+
+def initialize(db):
+    """建表或升级到最新结构（在写事务中调用）。applications 以规范化岗位 URL 唯一；版本号在同一申请内递增。"""
+    db.execute('PRAGMA foreign_keys=ON')
+    migrate(db, 'applications', MIGRATIONS)
+
+
 @contextmanager
 def transaction(path=DEFAULT_DB):
     """打开数据库并开启写事务；正常结束提交，异常回滚。"""
@@ -81,9 +90,10 @@ def transaction(path=DEFAULT_DB):
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path, timeout=30)) as db:
         db.row_factory = sqlite3.Row
-        initialize(db)
+        db.execute('PRAGMA foreign_keys=ON')
         with db:
             db.execute('BEGIN IMMEDIATE')
+            migrate(db, 'applications', MIGRATIONS)  # 迁移与本次写入在同一事务中
             yield db
 
 
@@ -162,7 +172,6 @@ def resolve(ref, path=DEFAULT_DB):
         found = find_application(ref, path)
         if found:
             return found
-    from prepare_application import find_jobs
     try:
         jobs = find_jobs(ref, [Path(path)]) if Path(path).exists() else []
     except sqlite3.OperationalError:  # 尚无岗位表

@@ -13,15 +13,15 @@ import argparse
 import json
 from pathlib import Path
 import re
-from urllib.parse import urlparse, urlunparse, parse_qsl, urlencode
+from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup
 
 import applications as apps
 from es_writer import squash
-from job_database import DEFAULT_DB
+from job_database import DEFAULT_DB, find_jobs
 from llm import load_model_config, create_client, request_once, json_schema, parse_json, searched_urls, usage_of
-from mail_intake import ATS, name_keys, score as link_score
+from link_rules import ATS, name_keys, score as link_score, strip_tracking, site
 from web_jd import fetch_page
 
 SELECTION_HEAD = re.compile(r'選考(?:フロー|プロセス|ステップ|の流れ|方法|スケジュール|について)|応募方法|selection (?:process|flow)|hiring process', re.I)
@@ -118,19 +118,6 @@ evidence 必须逐字摘自下面的 JD 或 research 文本（unknown 时为空�
             'steps': result['steps'], 'reason': result['reason'], 'section': section, 'notes': notes}
 
 
-def strip_tracking(url):
-    p = urlparse(url)
-    query = [(k, v) for k, v in parse_qsl(p.query, keep_blank_values=True) if not k.lower().startswith('utm_')]
-    return urlunparse(p._replace(query=urlencode(query), fragment=''))
-
-
-def site(host):
-    """可注册域名：geniee.co.jp、example.com；用于判断子域名是否同属官网。"""
-    parts = (host or '').lower().split('.')
-    n = 3 if len(parts) >= 3 and parts[-1] == 'jp' and parts[-2] in ('co', 'ne', 'or', 'ac', 'go') else 2
-    return '.'.join(parts[-n:])
-
-
 def search_entry(job, client, config, usage=None):
     """网页搜索官网新卒采用页与エントリー/マイページ入口；返回模型结果和搜索过程中出现过的 URL。"""
     prompt = f'''ウェブ検索で、次の企業の公式新卒採用ページと、新卒向けエントリー／マイページ登録／ES提出ページを探してください。
@@ -198,7 +185,6 @@ def verify(found, seen, job, fetcher=fetch_page):
 def run(ref, db=DEFAULT_DB, client=None, config=None, prompt=input, out=print, fetcher=fetch_page, judge_only=False):
     """完整流程；返回 {'application', 'judgement', 'candidates', 'es_url'}。"""
     app = apps.resolve(ref, db)
-    from prepare_application import find_jobs
     jobs = find_jobs(app['job_url'], [Path(db)])
     if not jobs:
         raise ValueError(f"岗位总库中没有该申请的岗位：{app['job_url']}")

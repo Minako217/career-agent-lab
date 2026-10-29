@@ -1,7 +1,5 @@
 from functools import partial
-import json
 import os
-import sqlite3
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import stat
@@ -63,13 +61,6 @@ class StartUrlTests(unittest.TestCase):
             app = apps.ensure_application({'url': 'https://platform.test/job/1', 'title': 'T', 'company': 'C'}, db)
             url, found = eb.start_url(str(app['id']), db)
             self.assertEqual((url, found['id']), ('https://platform.test/job/1', app['id']))
-            with sqlite3.connect(db) as conn:
-                conn.execute('CREATE TABLE jobs (url TEXT, title TEXT, links TEXT)')
-                conn.execute('INSERT INTO jobs VALUES (?,?,?)', ('https://platform.test/job/1', 'T', json.dumps(
-                    [{'url': 'https://company.test/about', 'label': '会社概要'},
-                     {'url': 'https://company.test/entry', 'label': 'エントリー'}])))
-            conn.close()
-            self.assertEqual(eb.start_url(str(app['id']), db)[0], 'https://company.test/entry')
             apps.add_version(app['id'], 'llm', [{'question_id': 'Q1', 'text': 'q'}],
                              [{'question_id': 'Q1', 'answer': 'a'}], es_url='https://company.test/es', path=db)
             self.assertEqual(eb.start_url('https://platform.test/job/1', db)[0], 'https://company.test/es')

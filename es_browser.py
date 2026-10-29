@@ -11,7 +11,6 @@ import argparse
 import json
 import os
 from pathlib import Path
-import sqlite3
 
 from job_database import DEFAULT_DB
 
@@ -181,7 +180,7 @@ def capture_loop(browser, prompt=input, out=print, on_capture=None):
 
 
 def start_url(ref, db=DEFAULT_DB):
-    """申请 ID/岗位 URL → 已登记的 ES 入口 → 岗位页面中的 ES 候选入口 → 岗位页面；未登记的 URL 原样打开。"""
+    """申请 ID/岗位 URL → 已登记的 ES 入口（es_locator.py 或 applications.py es-url 登记）→ 岗位页面；未登记的 URL 原样打开。"""
     from applications import find_application, get_application
     app = None
     if str(ref).isdigit():
@@ -192,16 +191,7 @@ def start_url(ref, db=DEFAULT_DB):
             return ref, None
     else:
         raise ValueError('请提供申请 ID 或以 http(s):// 开头的链接')
-    if app['es_url']:
-        return app['es_url'], app
-    from es_writer import candidate_links
-    from prepare_application import find_jobs
-    try:
-        jobs = find_jobs(app['job_url'], [Path(db)])
-    except sqlite3.OperationalError:  # 只有申请表、尚无岗位表
-        jobs = []
-    links = candidate_links(jobs[0]) if jobs else []
-    return (links[0]['url'] if links else app['job_url']), app
+    return app['es_url'] or app['job_url'], app
 
 
 def main(argv=None):
@@ -217,6 +207,8 @@ def main(argv=None):
         return 1
     if app:
         print(f"申请 {app['id']}：{app['company'] or ''} {app['title'] or ''}")
+    if app and not app['es_url']:
+        print(f"尚未登记 ES 入口，先打开岗位页面；可先运行 es_locator.py {app['id']} 查找入口。")
     print('打开：', url)
     try:
         with EsBrowser(args.profile_dir) as browser:

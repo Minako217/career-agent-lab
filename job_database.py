@@ -4,8 +4,10 @@ from contextlib import closing
 from datetime import datetime
 import hashlib
 import json
+import re
 from pathlib import Path
 import sqlite3
+import unicodedata
 from urllib.parse import urldefrag, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
@@ -37,6 +39,29 @@ def instant(value):
 
 def default_databases():
     return [DEFAULT_DB] if DEFAULT_DB.exists() else list((ROOT/'outputs/job-collection').glob('*/jobs.sqlite3'))
+
+
+def canonical(text):
+    return re.sub(r'\s+',' ',unicodedata.normalize('NFKC',text or '')).strip()
+
+
+def find_jobs(query, databases):
+    """按岗位标题或链接在一个或多个岗位库中查找（同一 URL 取最新库中的记录）；标题完全一致优先，否则部分匹配。"""
+    latest={}
+    for path in sorted(databases,key=lambda p:p.stat().st_mtime,reverse=True):
+        with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)) as db:
+            db.row_factory=sqlite3.Row
+            for row in db.execute('SELECT * FROM jobs'):
+                record=dict(row)
+                key=urldefrag(record['url'])[0].rstrip('/')
+                latest.setdefault(key,dict(record,database=str(path.resolve())))
+    if query.startswith(('https://','http://')):
+        key=urldefrag(query)[0].rstrip('/')
+        return [r for k,r in latest.items() if key==k or key==urldefrag(r.get('final_url') or '')[0].rstrip('/')]
+    needle=canonical(query)
+    if not needle: raise ValueError('岗位标题不能为空')
+    exact=[r for r in latest.values() if canonical(r.get('title'))==needle]
+    return exact or [r for r in latest.values() if needle.casefold() in canonical(r.get('title')).casefold()]
 
 
 def initialize(db):

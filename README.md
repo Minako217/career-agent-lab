@@ -124,6 +124,8 @@ python3 -m venv .venv
 main.py / agents.py / prompts.py / *_output.py / storage.py   四角色流程与输出校验
 llm.py                 模型配置、客户端、请求、结构化输出
 es_writer.py           ES 入口候选、题目抽取、逐题起草
+link_rules.py          ES 入口链接共用规则：URL 提取、打分、排除、公司名匹配
+db_migrations.py       按组件记录的数据库结构版本与迁移
 es_locator.py          判断是否需要 ES（引用 JD 原文）、网页搜索官网新卒エントリー入口并核对
 mail_intake.py         从应募邮件提取 ES/マイページ候选链接（规则打分、遮盖登录信息）
 es_browser.py          持久化浏览器会话、页面类型判断、本人导航下的读取循环

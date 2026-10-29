@@ -1,47 +1,20 @@
 """按岗位标题或链接连接采集数据库与原有四角色系统。"""
 import argparse
-from contextlib import closing
 from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
-import re
-import sqlite3
-import unicodedata
-from urllib.parse import urldefrag
 from zoneinfo import ZoneInfo
 
 from llm import load_model_config, create_client
 from main import run_workflow_llm
 from storage import save_run
 from es_writer import candidate_links, render_es
-from job_database import default_databases, DEFAULT_DB
+from job_database import default_databases, DEFAULT_DB, find_jobs
 import applications
 
 ROOT=Path(__file__).resolve().parent
 DEFAULT_FACTS=ROOT.parent/'.career-os/profile/agent_facts.json'
-
-
-def canonical(text):
-    return re.sub(r'\s+',' ',unicodedata.normalize('NFKC',text or '')).strip()
-
-
-def find_jobs(query, databases):
-    latest={}
-    for path in sorted(databases,key=lambda p:p.stat().st_mtime,reverse=True):
-        with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)) as db:
-            db.row_factory=sqlite3.Row
-            for row in db.execute('SELECT * FROM jobs'):
-                record=dict(row)
-                key=urldefrag(record['url'])[0].rstrip('/')
-                latest.setdefault(key,dict(record,database=str(path.resolve())))
-    if query.startswith(('https://','http://')):
-        key=urldefrag(query)[0].rstrip('/')
-        return [r for k,r in latest.items() if key==k or key==urldefrag(r.get('final_url') or '')[0].rstrip('/')]
-    needle=canonical(query)
-    if not needle: raise ValueError('岗位标题不能为空')
-    exact=[r for r in latest.values() if canonical(r.get('title'))==needle]
-    return exact or [r for r in latest.values() if needle.casefold() in canonical(r.get('title')).casefold()]
 
 
 def read_facts(path):

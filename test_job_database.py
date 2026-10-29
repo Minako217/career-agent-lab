@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta
 from job_database import sync_database, update_job
 from browse_jobs import query_jobs, parse_time, JST
 from recommend_jobs import load_jobs
-from prepare_application import find_jobs
+from job_database import find_jobs
 
 
 class MasterTests(unittest.TestCase):
