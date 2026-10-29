@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.DS_Store
+outputs/
+# 本地运行数据：岗位库、网页快照与预览库不入版本库
+data/*.sqlite3
+data/*.sqlite3-wal
+data/*.sqlite3-shm
+data/web/
+data/acceptance/
+previews/*/jobs_preview.sqlite3

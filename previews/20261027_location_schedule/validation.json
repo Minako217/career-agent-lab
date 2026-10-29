@@ -1,0 +1,15 @@
+{
+  "source_sha256": "c2e6c85a9dc605e620f76ea59d8f66a611b307ca0a1780325a53dbd7261ed3c2",
+  "original_unchanged": true,
+  "rows": 73,
+  "locations_added": 26,
+  "location_remaining_blank": 12,
+  "body_event_counts": {
+    "7": 5,
+    "21": 24,
+    "39": 12,
+    "46": 6
+  },
+  "platform_deadlines_preserved": true,
+  "only_requested_fields_changed": true
+}

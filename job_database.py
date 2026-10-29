@@ -1,0 +1,163 @@
+"""岗位总库：URL 去重、事务同步、历史版本和可重复的批次导入。"""
+import argparse
+from contextlib import closing
+from datetime import datetime
+import hashlib
+import json
+from pathlib import Path
+import sqlite3
+from urllib.parse import urldefrag, urlsplit, urlunsplit
+from zoneinfo import ZoneInfo
+
+ROOT = Path(__file__).resolve().parent
+DEFAULT_DB = ROOT/'data/jobs_master.sqlite3'
+META = ['first_imported_at','last_imported_at','master_added_at','updated_at',
+        'last_attempt_status','source_database','source_record_id','source_order','last_attempt_order']
+
+
+def now():
+    return datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='microseconds')
+
+
+def canonical_url(url):
+    p = urlsplit(urldefrag(url or '')[0])
+    if p.scheme not in ('https','http') or not p.hostname:
+        raise ValueError('岗位缺少有效 URL')
+    return urlunsplit((p.scheme.lower(),p.netloc.lower(),p.path.rstrip('/'),p.query,''))
+
+
+def instant(value):
+    try:
+        dt = datetime.fromisoformat(value or '')
+        if dt.tzinfo is None: return None
+        return dt.astimezone(ZoneInfo('UTC')).isoformat(timespec='microseconds')
+    except (TypeError,ValueError):
+        return None
+
+
+def default_databases():
+    return [DEFAULT_DB] if DEFAULT_DB.exists() else list((ROOT/'outputs/job-collection').glob('*/jobs.sqlite3'))
+
+
+def initialize(db):
+    from run_jobs import COLUMNS
+    db.execute('PRAGMA foreign_keys=ON')
+    db.execute('CREATE TABLE IF NOT EXISTS jobs (' + ','.join(
+        '"'+c+'" '+('INTEGER PRIMARY KEY AUTOINCREMENT' if c=='id' else 'TEXT')
+        for c in COLUMNS+META) + ', UNIQUE(url))')
+    db.execute('CREATE TABLE IF NOT EXISTS collection_runs (id INTEGER PRIMARY KEY, source_path TEXT NOT NULL, digest TEXT NOT NULL, synced_at TEXT NOT NULL, record_count INTEGER NOT NULL, UNIQUE(source_path,digest))')
+    db.execute('CREATE TABLE IF NOT EXISTS job_versions (id INTEGER PRIMARY KEY, job_id INTEGER NOT NULL REFERENCES jobs(id), run_id INTEGER REFERENCES collection_runs(id), recorded_at TEXT NOT NULL, imported_at TEXT, payload_json TEXT NOT NULL, evidence_json TEXT, kind TEXT NOT NULL)')
+    for field in ['company','职种','选考性质','location','imported_at','first_imported_at','last_imported_at']:
+        db.execute(f'CREATE INDEX IF NOT EXISTS "jobs_{field}" ON jobs("{field}")')
+    db.execute('CREATE INDEX IF NOT EXISTS versions_job ON job_versions(job_id)')
+    db.execute('CREATE INDEX IF NOT EXISTS versions_imported ON job_versions(imported_at)')
+
+
+def sync_database(source_path, master_path=DEFAULT_DB):
+    """整批原子写入。相同路径和内容再次导入不重复；旧快照不覆盖新正文。"""
+    from run_jobs import COLUMNS
+    source_path, master_path = Path(source_path).resolve(), Path(master_path).resolve()
+    if source_path == master_path: raise ValueError('不能把总库导入自身')
+    with closing(sqlite3.connect(source_path.as_uri()+'?mode=ro',uri=True)) as source:
+        source.row_factory = sqlite3.Row
+        records = [dict(r) for r in source.execute('SELECT * FROM jobs ORDER BY id')]
+        tables = {r[0] for r in source.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        evidence = dict(source.execute('SELECT id,evidence_json FROM extraction_evidence')) if 'extraction_evidence' in tables else {}
+    digest = hashlib.sha256(json.dumps([records,sorted(evidence.items(),key=lambda x:str(x[0]))],ensure_ascii=False,sort_keys=True).encode()).hexdigest()
+    master_path.parent.mkdir(parents=True,exist_ok=True)
+    stats = dict(added=0,updated=0,preserved=0,skipped=False,records=len(records),database=str(master_path))
+    with closing(sqlite3.connect(master_path,timeout=30)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute('PRAGMA journal_mode=WAL')
+        initialize(db)
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            if db.execute('SELECT id FROM collection_runs WHERE source_path=? AND digest=?',(str(source_path),digest)).fetchone():
+                stats['skipped'] = True
+                return stats
+            timestamp = now()
+            run_id = db.execute('INSERT INTO collection_runs(source_path,digest,synced_at,record_count) VALUES (?,?,?,?)',
+                                (str(source_path),digest,timestamp,len(records))).lastrowid
+            for record in records:
+                url = canonical_url(record.get('url'))
+                old = db.execute('SELECT * FROM jobs WHERE url=?',(url,)).fetchone()
+                imported = instant(record.get('imported_at'))
+                # 网页采集时间用于新旧内容比较，不冒充入库时间。仅重新导出不影响排序。
+                source_order = (instant(record.get('fetched_at')) or imported or '') + '|' + (imported or '')
+                values = {k:record.get(k) for k in COLUMNS if k!='id'}
+                values['url'] = url
+                # 总库不在批次目录下，JD 路径须解析为来源文件的绝对路径。
+                if values.get('markdown_path'):
+                    values['markdown_path'] = str((source_path.parent/values['markdown_path']).resolve())
+                if old is None:
+                    columns = list(values)+META
+                    payload = list(values.values())+[imported,imported,timestamp,timestamp,record.get('status'),str(source_path),str(record.get('id')),source_order,source_order]
+                    job_id = db.execute('INSERT INTO jobs ('+','.join('"'+c+'"' for c in columns)+') VALUES ('+','.join('?' for _ in columns)+')',payload).lastrowid
+                    stats['added'] += 1
+                else:
+                    job_id = old['id']
+                    new_ok = bool(record.get('full_jd')) and record.get('status')!='无法提取岗位信息'
+                    old_ok = bool(old['full_jd']) and old['status']!='无法提取岗位信息'
+                    replace = (new_ok and not old_ok) or (source_order>=old['source_order'] and (new_ok or not old_ok))
+                    changes = {}
+                    known = [x for x in [old['first_imported_at'],old['last_imported_at'],imported] if x]
+                    if known:
+                        changes.update(first_imported_at=min(known),last_imported_at=max(known))
+                    if source_order>=old['last_attempt_order']:
+                        changes['last_attempt_status'] = record.get('status')
+                        changes['last_attempt_order'] = source_order
+                    if replace:
+                        changes.update(values,updated_at=timestamp,source_database=str(source_path),source_record_id=str(record.get('id')),source_order=source_order)
+                        stats['updated'] += 1
+                    else: stats['preserved'] += 1
+                    if changes:
+                        db.execute('UPDATE jobs SET '+','.join('"'+k+'"=?' for k in changes)+' WHERE id=?',list(changes.values())+[job_id])
+                db.execute('INSERT INTO job_versions(job_id,run_id,recorded_at,imported_at,payload_json,evidence_json,kind) VALUES (?,?,?,?,?,?,?)',
+                           (job_id,run_id,timestamp,record.get('imported_at'),json.dumps(record,ensure_ascii=False),evidence.get(record.get('id')),'collection'))
+    return stats
+
+
+def update_job(job_id, patch, master_path=DEFAULT_DB):
+    from run_jobs import COLUMNS
+    allowed = set(COLUMNS)-{'id','url','source_key','fetched_at','imported_at','markdown_path','final_url'}
+    if not isinstance(patch,dict) or not patch or set(patch)-allowed:
+        raise ValueError('更新内容必须为非空 JSON 对象，且不能修改 ID、URL、来源路径或系统时间')
+    if any(not isinstance(v,(str,type(None),list,dict,int,float)) for v in patch.values()):
+        raise ValueError('更新值类型不支持')
+    path = Path(master_path).resolve()
+    if not path.exists(): raise ValueError('总库不存在，请先采集或导入')
+    with closing(sqlite3.connect(path,timeout=30)) as db:
+        db.row_factory=sqlite3.Row
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            row=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
+            if row is None: raise ValueError('岗位 ID 不存在')
+            data={k:json.dumps(v,ensure_ascii=False) if isinstance(v,(list,dict)) else v for k,v in patch.items()}
+            data['updated_at']=now()
+            db.execute('UPDATE jobs SET '+','.join('"'+k+'"=?' for k in data)+' WHERE id=?',list(data.values())+[job_id])
+            payload=dict(row); payload.update(data)
+            db.execute('INSERT INTO job_versions(job_id,recorded_at,imported_at,payload_json,kind) VALUES (?,?,?,?,?)',
+                       (job_id,data['updated_at'],row['imported_at'],json.dumps(payload,ensure_ascii=False),'manual'))
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--master-db',type=Path,default=DEFAULT_DB)
+    commands=p.add_subparsers(dest='command',required=True)
+    load=commands.add_parser('import',help='导入已有采集数据库，可重复执行')
+    load.add_argument('databases',type=Path,nargs='+')
+    commands.add_parser('stats',help='查看总库岗位、批次和历史数量')
+    edit=commands.add_parser('update',help='按总库 ID 更新字段并保留历史')
+    edit.add_argument('id',type=int); edit.add_argument('--file',type=Path,required=True,help='字段更新 JSON 文件')
+    a=p.parse_args()
+    if a.command=='import':
+        for path in a.databases: print(json.dumps(sync_database(path,a.master_db),ensure_ascii=False))
+    elif a.command=='update':
+        update_job(a.id,json.loads(a.file.read_text(encoding='utf-8')),a.master_db)
+        print('已更新岗位并保存历史：',a.id)
+    else:
+        with closing(sqlite3.connect(a.master_db.resolve().as_uri()+'?mode=ro',uri=True)) as db:
+            print(json.dumps({t:db.execute('SELECT count(*) FROM '+t).fetchone()[0] for t in ['jobs','collection_runs','job_versions']},ensure_ascii=False))
+
+
+if __name__=='__main__': main()

@@ -1,0 +1,7 @@
+-r requirements.txt
+httpx==0.28.1
+beautifulsoup4==4.15.0
+markdownify==1.2.3
+trafilatura==2.3.1
+playwright==1.64.1
+openpyxl==3.1.5
