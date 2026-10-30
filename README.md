@@ -4,6 +4,16 @@
 
 所有模型调用经 OpenAI API（`store=False`）；发送个人资料前须显式授权。系统不登录、不注册、不代为提交申请。
 
+## 一条命令走完一个岗位
+
+```bash
+.venv/bin/python apply.py "岗位标题或外资就活链接"     # 从当前进度继续；每一步执行前询问
+.venv/bin/python apply.py 1 --status                  # 只看进度
+.venv/bin/python apply.py 1 --import "修改表.docx"     # 读入修改稿后继续
+```
+
+`apply.py` 按申请记录、事件日志和快照判断进度，依次引导：岗位分析（可 `s` 跳过）→ ES 判断与入口 → 浏览器采集 ES 页 → 起草（发送个人事实前需 `--allow-profile-transfer` 或当场同意）→ 审核（批准 / 导出修改表）→ 填写到网页 → 本人提交后确认记录。任何一步都可以中断，下次运行从断点继续；「未提到 ES」时停止（`--force-es` 继续）；重新采集页面后会提示按新快照重新起草。下面各命令仍可单独使用。
+
 ## 流程与入口
 
 ```text
@@ -25,6 +35,7 @@ run_jobs.py ──► data/jobs_master.sqlite3 ◄── profile_manager.py（�
 | 岗位分析（四角色，只发送 JD） | `.venv/bin/python prepare_application.py "岗位标题或链接" --run` | [docs/APPLICATION_WORKFLOW.md](docs/APPLICATION_WORKFLOW.md) |
 | 审核与申请状态 | `.venv/bin/python applications.py list` | 见下文 |
 | 判断是否要写 ES、找官网入口 | `.venv/bin/python es_locator.py "岗位名或外资就活链接"` | 见下文「读取登录后的 ES 页面」 |
+| 一条命令走完一个岗位 | `.venv/bin/python apply.py "岗位标题或链接"` | 见上文 |
 | 起草 ES 并审核 | `.venv/bin/python es_review.py draft 1 --allow-profile-transfer` | 见下文「ES 起草、审核与填写」 |
 | 填写到网页（本人提交） | `.venv/bin/python es_fill.py 1` | 同上 |
 | 从应募邮件登记 ES 入口（备用） | `.venv/bin/python mail_intake.py 1 --eml 邮件.eml` | 见下文「读取登录后的 ES 页面」 |
@@ -145,6 +156,7 @@ link_rules.py          ES 入口链接共用规则：URL 提取、打分、排�
 db_migrations.py       按组件记录的数据库结构版本与迁移
 es_locator.py          判断是否需要 ES（引用 JD 原文）、网页搜索官网新卒エントリー入口并核对
 mail_intake.py         从应募邮件提取 ES/マイページ候选链接（规则打分、遮盖登录信息）
+apply.py               总入口：按进度引导岗位分析 → ES 判断/入口 → 采集 → 起草 → 审核 → 填写 → 提交
 es_review.py           ES 起草（基于快照）、终端审核、Word/Markdown 修改表导出与读入
 es_fill.py             按批准版本逐题核对并填写到网页（不点击任何按钮）
 es_capture.py          ES 页面 DOM 采集：字段结构、字数限制、定位器、分类与本地快照
