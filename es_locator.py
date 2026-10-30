@@ -10,7 +10,6 @@
 只向模型发送公司名、岗位名、JD 与 research 输出，不发送个人资料。
 """
 import argparse
-import json
 from pathlib import Path
 import re
 from urllib.parse import urlparse
@@ -69,16 +68,6 @@ def keyword_verdict(section, full_text=''):
     if not section:
         return 'unknown'
     return 'possible' if DOC_WORDS.search(section) else 'not_mentioned'
-
-
-def research_text(app_id, db):
-    """读取最近一次四角色运行的 research 输出；没有时返回空串。"""
-    run_dir = apps.latest_run_dir(app_id, db)
-    path = Path(run_dir or '') / 'context.json'
-    if not run_dir or not path.exists():
-        return ''
-    research = json.loads(path.read_text(encoding='utf-8')).get('results', {}).get('research')
-    return json.dumps(research, ensure_ascii=False)[:4000] if research else ''
 
 
 def judge(job, research, client, config, usage=None):
@@ -191,7 +180,7 @@ def run(ref, db=DEFAULT_DB, client=None, config=None, prompt=input, out=print, f
     job = jobs[0]
     out(f"申请 ID {app['id']}：{app['company'] or ''}｜{app['title'] or ''}")
     usage = []
-    judgement = judge(job, research_text(app['id'], db), client, config, usage)
+    judgement = judge(job, apps.research_text(app['id'], db), client, config, usage)
     out(f"\n选考流程（JD 原文）：\n{judgement['section'] or '（未找到）'}")
     out(f"\n判断：{LABELS[judgement['verdict']]}")
     if judgement['evidence']:

@@ -13,6 +13,11 @@ from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_DB = ROOT/'data/jobs_master.sqlite3'
+# jobs 表的业务列（采集批次库与总库共用）；run_jobs 写入批次库时使用同一顺序。
+COLUMNS = ['id','url','title','选考性质','company','业界','职种','job_content','requirements','location',
+           'application_start','application_deadline','event_start','event_end','target_year','status','error',
+           'fetched_at','imported_at','markdown_path','final_url','missing_fields','review_fields','links','schedules',
+           'recruitment_type','full_jd','date_evidence','source_key']
 META = ['first_imported_at','last_imported_at','master_added_at','updated_at',
         'last_attempt_status','source_database','source_record_id','source_order','last_attempt_order']
 
@@ -65,7 +70,6 @@ def find_jobs(query, databases):
 
 
 def initialize(db):
-    from run_jobs import COLUMNS
     db.execute('PRAGMA foreign_keys=ON')
     db.execute('CREATE TABLE IF NOT EXISTS jobs (' + ','.join(
         '"'+c+'" '+('INTEGER PRIMARY KEY AUTOINCREMENT' if c=='id' else 'TEXT')
@@ -80,7 +84,6 @@ def initialize(db):
 
 def sync_database(source_path, master_path=DEFAULT_DB):
     """整批原子写入。相同路径和内容再次导入不重复；旧快照不覆盖新正文。"""
-    from run_jobs import COLUMNS
     source_path, master_path = Path(source_path).resolve(), Path(master_path).resolve()
     if source_path == master_path: raise ValueError('不能把总库导入自身')
     with closing(sqlite3.connect(source_path.as_uri()+'?mode=ro',uri=True)) as source:
@@ -143,7 +146,6 @@ def sync_database(source_path, master_path=DEFAULT_DB):
 
 
 def update_job(job_id, patch, master_path=DEFAULT_DB):
-    from run_jobs import COLUMNS
     allowed = set(COLUMNS)-{'id','url','source_key','fetched_at','imported_at','markdown_path','final_url'}
     if not isinstance(patch,dict) or not patch or set(patch)-allowed:
         raise ValueError('更新内容必须为非空 JSON 对象，且不能修改 ID、URL、来源路径或系统时间')

@@ -12,15 +12,11 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from job_collection.pages import Browser, listing, parse
-from job_collection.rules import normalize, REVIEW_FIELDS, MISSING, REVIEW
+from job_collection.rules import normalize, REVIEW_FIELDS, REVIEW
 from web_jd import fetch_page
-from job_database import DEFAULT_DB, sync_database
+from job_database import COLUMNS, DEFAULT_DB, sync_database
 
 ROOT = Path(__file__).resolve().parent
-COLUMNS = ['id','url','title','选考性质','company','业界','职种','job_content','requirements','location',
-           'application_start','application_deadline','event_start','event_end','target_year','status','error',
-           'fetched_at','imported_at','markdown_path','final_url','missing_fields','review_fields','links','schedules',
-           'recruitment_type','full_jd','date_evidence','source_key']
 
 
 def save_json(path, data):

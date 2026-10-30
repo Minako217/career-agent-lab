@@ -297,6 +297,16 @@ def log_event(ref, action, note=None, path=DEFAULT_DB):
         return _log(db, _fetch(db, ref), action, note)
 
 
+def research_text(ref, path=DEFAULT_DB, limit=4000):
+    """最近一次岗位分析的 research 输出（JSON 文本，截断到 limit 字）；没有分析记录或文件时返回空串。"""
+    run_dir = latest_run_dir(ref, path)
+    context = Path(run_dir or '') / 'context.json'
+    if not run_dir or not context.exists():
+        return ''
+    research = json.loads(context.read_text(encoding='utf-8')).get('results', {}).get('research')
+    return json.dumps(research, ensure_ascii=False)[:limit] if research else ''
+
+
 def set_analysis_run(ref, run_dir, path=DEFAULT_DB):
     """登记最近一次四角色岗位分析的输出目录（不改变状态）。"""
     with transaction(path) as db:

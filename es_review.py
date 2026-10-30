@@ -152,7 +152,6 @@ def load_job_and_facts(app, db, profile_root=None):
 
 def draft(ref, client, config, db=DEFAULT_DB, snapshot_root=SNAPSHOT_ROOT, profile_root=None, out=print):
     """起草并保存为新版本（pending_review）；返回版本号。"""
-    from es_locator import research_text
     from llm import request_once, parse_json, usage_of
     app = apps.resolve(ref, db)
     snapshots = latest_snapshots(app['id'], snapshot_root)
@@ -160,7 +159,7 @@ def draft(ref, client, config, db=DEFAULT_DB, snapshot_root=SNAPSHOT_ROOT, profi
     job, facts = load_job_and_facts(app, db, profile_root)
     out(f"申请 ID {app['id']}：{app['company'] or ''}｜{app['title'] or ''}")
     out(f"使用快照：{', '.join(Path(s['path']).name for s in snapshots)}；作文类字段 {len(questions)} 个")
-    prompt = build_prompt(job, research_text(app['id'], db), questions, outline, facts)
+    prompt = build_prompt(job, apps.research_text(app['id'], db), questions, outline, facts)
     response = request_once(client, config, prompt, max_output_tokens=8000, schema=DRAFT_SCHEMA,
                             effort=config.get('es_reasoning_effort'))
     answers, skipped = validate_drafts(parse_json(response)['items'], questions, facts)
