@@ -96,6 +96,7 @@ def record_application(job, es, context, out, app_db):
 
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--provider", choices=["codex", "api"], help="模型后端；默认 Codex，API 必须手动选择")
     p.add_argument('job',help='数据库里的岗位完整标题、标题片段或链接')
     p.add_argument('--db',type=Path,help='指定数据库；默认读取岗位总库，无总库时读取历史批次')
     p.add_argument('--run',action='store_true',help='确认选中的岗位并运行四角色；不加时只显示匹配结果')
@@ -128,7 +129,7 @@ def main(argv=None):
         if not args.profile:
             from profile_manager import load_profile,audit
             print('个人信息检查：',json.dumps(audit(load_profile()),ensure_ascii=False))
-        config=load_model_config()
+        config=load_model_config(args.provider) if args.provider else load_model_config()
         with create_client(config) as client:
             context,state,report=execute(job,app,args.output_root,client,config,args.app_db)
         print('运行记录：',state)

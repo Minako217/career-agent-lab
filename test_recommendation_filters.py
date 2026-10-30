@@ -39,7 +39,7 @@ class RecommendationFilterTests(unittest.TestCase):
         def evaluate(batch,*args):
             calls.extend(batch)
             return [evaluation(j) for j in batch]
-        with patch('recommend_jobs.initialize',return_value=profile()), patch('llm.load_model_config',return_value={}), \
+        with patch('recommend_jobs.initialize',return_value=profile()), patch('llm.load_model_config',return_value={'provider':'codex','model':'codex-default'}), \
              patch('llm.create_client',return_value=nullcontext(object())), patch('recommend_jobs.evaluate',side_effect=evaluate),redirect_stdout(io.StringIO()):
             self.assertEqual(main(self.args+['--allow-profile-api-transfer','--output-root',str(self.root/'out')]),0)
         self.assertEqual(len(calls),1)

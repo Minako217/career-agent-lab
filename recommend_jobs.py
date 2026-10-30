@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 from profile_manager import ROOT as PROFILE_ROOT, initialize, current_facts, audit, digest, write_json
 from job_database import default_databases
 from browse_jobs import query_jobs, parse_time
+from recommendation_dates import date_priority, date_sort_key, SORT_LABELS
 
 ROOT=Path(__file__).resolve().parent
 WEIGHTS={'role':30,'skills':30,'experience':20,'practical':20}
@@ -128,12 +129,17 @@ def validate_evaluations(results,jobs,facts):
     return results
 
 
-def recommend(jobs,profile,as_of,evaluator,count=5):
+def recommend(jobs,profile,as_of,evaluator,count=5,sort_by='match',selections=None,now=None):
     diagnostics=audit(profile,as_of)
     if diagnostics['missing']: raise ValueError('推荐前请补充：'+'；'.join(diagnostics['missing']))
-    eligible=[]; excluded=[]; warnings={}
+    eligible=[]; excluded=[]; warnings={}; priorities={}
     for j in jobs:
         reasons,w= prefilter(j,profile['preferences'],as_of); warnings[j['url']]=w
+        if sort_by!='match':
+            priority=date_priority(j,sort_by,now or as_of,selections)
+            priorities[j['url']]=priority
+            w.extend(priority['warnings'])
+            if priority['exclude']: reasons.append('所选选考性质的全部已确认平台批次均已截止')
         if reasons: excluded.append({'url':j['url'],'title':j.get('title'),'reasons':reasons})
         else: eligible.append(j)
     evaluated=[]; failures=[]
@@ -144,33 +150,47 @@ def recommend(jobs,profile,as_of,evaluator,count=5):
             evaluated.extend(results)
             print(f'已完成评估 {min(start+len(batch),len(eligible))}/{len(eligible)} 条，当前成功 {len(evaluated)} 条',flush=True)
         except Exception as error:
+            from codex_backend import CodexUnavailableError
+            if isinstance(error, CodexUnavailableError):
+                failures.extend({'url':j['url'],'error':str(error)} for j in eligible[start:])
+                break
             print(f'本批校验失败，逐岗重试一次：{error}',flush=True)
             for j in batch:
                 try:
                     evaluated.extend(validate_evaluations(evaluator([j],profile,as_of),[j],current_facts(profile,as_of)))
                 except Exception as retry_error:
+                    if isinstance(retry_error, CodexUnavailableError):
+                        failures.extend({'url':pending['url'],'error':str(retry_error)} for pending in eligible[start+batch.index(j):])
+                        break
                     failures.append({'url':j['url'],'error':str(retry_error)})
+            else:
+                continue
+            break
     index={j['url']:j for j in jobs}
     good=[r for r in evaluated if r['eligibility']!='exclude']
     # 优先已满足已知资格，其次有条件候选；同组按透明总分排序。
-    good.sort(key=lambda r:(r['eligibility']!='eligible',-r['score'],r['url']))
+    good.sort(key=lambda r:(date_sort_key(priorities[r['url']]) if sort_by!='match' else ())+
+              (r['eligibility']!='eligible',-r['score'],r['url']))
     selected=[]
     for r in good[:count]:
         selected.append(dict(r,title=index[r['url']]['title'],company=index[r['url']].get('company'),
                              recruitment_type=index[r['url']].get('选考性质'),
                              source_database=index[r['url']]['database'],fetched_at=index[r['url']].get('fetched_at'),
                              imported_at=index[r['url']].get('imported_at'),keyword_matches=index[r['url']].get('keyword_matches',[]),
+                             date_priority=priorities.get(r['url']),
                              source_warnings=warnings[r['url']]))
     return {'as_of':str(as_of),'profile_hash':digest(profile),'profile_version':profile.get('version'),
             'profile_check':diagnostics,'total':len(jobs),'evaluated_count':len(evaluated),'excluded':excluded,
             'evaluations':evaluated,
             'model_excluded':[r for r in evaluated if r['eligibility']=='exclude'],'failed':failures,
-            'recommendations':selected,'complete':not failures,
+            'recommendations':selected,'complete':not failures,'sort_by':sort_by,
+            'ranking_time':(now.isoformat() if now else str(as_of)),
             'note':'仅基于数据库快照的匹配建议，分数非成功率；不足3个不凑数。有批次失败时结果为部分候选，不宣称全库最优。'}
 
 
 def markdown(report):
     lines=['# 岗位匹配结果',report['note'],f"日期：{report['as_of']}；已评估{report['evaluated_count']}/{report['total']}条（另有规则排除）。"]
+    lines.append(f"排序：{SORT_LABELS[report.get('sort_by','match')]}；基准时间：{report.get('ranking_time',report['as_of'])}")
     scope=report.get('search_scope')
     if scope:
         lines += ['\n## 本次筛选范围',f"时间依据：{scope['date_field']}；开始：{scope['from_time'] or '不限'}；结束：{scope['to_time'] or '不限'}（{'不含' if scope['end_exclusive'] else '包含'}结束时刻）",
@@ -181,6 +201,9 @@ def markdown(report):
     for i,r in enumerate(report['recommendations'],1):
         status='初步匹配（仍须核实下列条件）' if r['eligibility']=='eligible' else '有条件匹配'
         lines += [f"\n## {i}. {r['company']}｜{r['title']}",f"[岗位原链接]({r['url']})",f"类型：{r['recruitment_type']}；匹配分：{r['score']}/100；资格判断：{status}"]
+        priority=r.get('date_priority')
+        if priority:
+            lines.append(f"- 排序日期：{priority['date'] or '【未提供／待核实】'}；批次：{priority['batch'] or '待核实'}；平台原值：{priority['raw_value'] or '未知'}")
         lines += ['- 匹配：'+x['reason']+'（个人事实：'+', '.join(x['fact_ids'])+'；岗位原文：'+x['job_quote']+'）' for x in r['matches']]
         lines += ['- 缺口：'+x['reason']+'；原文：'+x['job_quote'] for x in r['gaps']]
         lines += ['- 待核实：'+x for x in r['uncertainties']+r['source_warnings']]
@@ -192,10 +215,11 @@ def markdown(report):
 
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--provider", choices=["codex", "api"], help="模型后端；默认 Codex，API 必须手动选择")
     p.add_argument('--db',type=Path); p.add_argument('--profile-root',type=Path,default=PROFILE_ROOT)
     p.add_argument('--count',type=int,choices=[3,4,5],default=5)
     p.add_argument('--check-only',action='store_true',help='只检查档案和规则筛选，不调用模型、不生成推荐')
-    p.add_argument('--allow-profile-api-transfer',action='store_true',help='明确允许本次将个人事实和偏好发送至项目配置的OpenAI API进行匹配')
+    p.add_argument('--allow-profile-api-transfer','--allow-profile-transfer',dest='allow_profile_api_transfer',action='store_true',help='明确允许本次将个人事实和偏好发送至项目配置的OpenAI（Codex 或手动选择的 API）进行匹配')
     p.add_argument('--output-root',type=Path,default=ROOT/'outputs/recommendations')
     starts=p.add_mutually_exclusive_group()
     starts.add_argument('--from-time',type=parse_time,help='入库开始时刻，日本时间；省略结束时刻则截至现在')
@@ -208,7 +232,8 @@ def main(argv=None):
         p.add_argument('--'+name,action='append',help='与浏览命令相同；关键词全部满足，同字段其他条件满足任一')
     p.add_argument('--keyword-mode',choices=['fuzzy','literal'],default='fuzzy')
     p.add_argument('--synonyms-file',type=Path,help='附加同义词 JSON 文件')
-    args=p.parse_args(argv); profile=initialize(args.profile_root); day=datetime.now(ZoneInfo('Asia/Tokyo')).date()
+    p.add_argument('--sort-by',choices=list(SORT_LABELS),default='match',help='match 匹配度；deadline 报名截止；start 报名开始；event-start/event-end 活动开始/结束。日期从近到远，未知最后')
+    args=p.parse_args(argv); profile=initialize(args.profile_root); current=datetime.now(ZoneInfo('Asia/Tokyo')); day=current.date()
     filters={k:v for k,v in {'company':args.company,'职种':args.role,'选考性质':args.selection,'location':args.location,
                              'keyword':args.keyword,'content_keyword':args.content_keyword}.items() if v}
     start=args.from_time or args.from_date; end=args.to_time or args.to_date
@@ -220,19 +245,27 @@ def main(argv=None):
     scope={k:v for k,v in search.items() if k!='jobs'}
     scope.update(filters=filters,date_field=args.date_field,historical_interval=bool(start or end) and args.date_field=='imported_at')
     if args.check_only:
-        print(json.dumps({'profile':audit(profile,day),'jobs':len(jobs),'rule_excluded':sum(bool(prefilter(j,profile['preferences'],day)[0]) for j in jobs),
-                          'search_scope':scope,'candidates':[{'id':j.get('id'),'title':j.get('title'),'url':j['url']} for j in jobs]},ensure_ascii=False,indent=2)); return 0
+        candidates=[]
+        for j in jobs:
+            reasons,warnings=prefilter(j,profile['preferences'],day)
+            priority=date_priority(j,args.sort_by,current,args.selection) if args.sort_by!='match' else None
+            if priority and priority['exclude']: reasons.append('所选选考性质的全部已确认平台批次均已截止')
+            candidates.append({'id':j.get('id'),'title':j.get('title'),'url':j['url'],'date_priority':priority,'rule_exclusions':reasons})
+        if args.sort_by!='match': candidates.sort(key=lambda c:(bool(c['rule_exclusions']),*date_sort_key(c['date_priority']),c['url']))
+        print(json.dumps({'profile':audit(profile,day),'jobs':len(jobs),'rule_excluded':sum(bool(c['rule_exclusions']) for c in candidates),
+                          'sort_by':args.sort_by,'ranking_time':current.isoformat(),'search_scope':scope,'candidates':candidates},ensure_ascii=False,indent=2)); return 0
     if not jobs:
         print('指定范围内没有符合条件的岗位；请调整筛选条件或采集数据。本次未调用模型。')
         return 0
-    if not args.allow_profile_api_transfer: p.error('本次推荐会向OpenAI API发送已确认的个人事实及偏好；同意后添加--allow-profile-api-transfer。仅本地检查用--check-only。')
+    if not args.allow_profile_api_transfer: p.error('本次推荐会向OpenAI（Codex 或手动选择的 API）发送已确认的个人事实及偏好；同意后添加--allow-profile-api-transfer。仅本地检查用--check-only。')
     from llm import load_model_config,create_client
-    config=load_model_config()
+    config=load_model_config(args.provider) if args.provider else load_model_config()
     with create_client(config) as client:
         def evaluator(batch,profile,day):
             print('正在比较：'+' / '.join(j['title'] for j in batch),flush=True)
             return evaluate(batch,profile,day,client,config)
-        report=recommend(jobs,profile,day,evaluator,args.count)
+        report=recommend(jobs,profile,day,evaluator,args.count,args.sort_by,args.selection,current)
+    report['model_backend']={'provider':config['provider'],'model':config['model']}
     report['search_scope']=scope
     out=args.output_root/datetime.now(ZoneInfo('Asia/Tokyo')).strftime('%Y%m%d_%H%M%S_%f')
     out.mkdir(parents=True,exist_ok=False); write_json(out/'recommendations.json',report)

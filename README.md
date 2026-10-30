@@ -141,3 +141,7 @@ job_database.py, browse_jobs.py, keyword_search.py   岗位总库与查询
 try_*.py, check_llm.py 学习阶段的单角色调试脚本
 docs/                  各功能说明；LEARNING_LOG.md 为分环节学习记录（历史文档）
 ```
+
+## 模型运行方式
+
+默认使用 Codex 的 ChatGPT 登录额度；手动加 `--provider api` 才使用 API。旧的筛选与排序参数不变。配置、用法及兼容限制见 [模型后端说明](docs/MODEL_BACKENDS.md)。

@@ -177,20 +177,21 @@ def writer_facts(profile, as_of=None):
 
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--provider", choices=["codex", "api"], help="模型后端；默认 Codex，API 必须手动选择")
     aliases={'查看我的个人信息':'show','检查我的信息遗漏':'check','导入我的个人信息':'import','更新我的个人信息':'update','确认个人信息':'confirm'}
     parser.add_argument('command',choices=['show','check','import','update','confirm',*aliases])
     parser.add_argument('--file',type=Path,help='TXT/MD/PDF，或confirm使用的预览JSON路径')
     parser.add_argument('--text',help='直接输入个人信息或更新指令')
     parser.add_argument('--root',type=Path,default=ROOT)
-    parser.add_argument('--allow-profile-api-transfer',action='store_true',help='明确允许本次将原始资料和当前档案发送至OpenAI API进行抽取')
+    parser.add_argument('--allow-profile-api-transfer','--allow-profile-transfer',dest='allow_profile_api_transfer',action='store_true',help='明确允许本次将原始资料和当前档案发送至OpenAI（Codex 或手动选择的 API）进行抽取')
     args=parser.parse_args(argv); args.command=aliases.get(args.command,args.command); profile=initialize(args.root)
     if args.command=='show': print(json.dumps(profile,ensure_ascii=False,indent=2))
     elif args.command in ('import','update'):
-        if not args.allow_profile_api_transfer: parser.error('解析文字/PDF会向OpenAI API发送原始资料和当前档案；同意后添加--allow-profile-api-transfer。show/check/confirm均在本地运行。')
+        if not args.allow_profile_api_transfer: parser.error('解析文字/PDF会向OpenAI（Codex 或手动选择的 API）发送原始资料和当前档案；同意后添加--allow-profile-api-transfer。show/check/confirm均在本地运行。')
         from llm import create_client, load_model_config
         text=args.text if args.text is not None else extract_document(args.file) if args.file else ''
         if not text.strip(): parser.error('请用--text或--file提供内容')
-        config=load_model_config()
+        config=load_model_config(args.provider) if args.provider else load_model_config()
         with create_client(config) as client: pending=propose(text,str(args.file or '用户文字输入'),profile,client,config)
         path=args.root/'pending'/f'{digest(pending)[:16]}.json'; write_json(path,pending)
         print(json.dumps(pending['changes'],ensure_ascii=False,indent=2))

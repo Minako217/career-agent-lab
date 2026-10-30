@@ -105,6 +105,7 @@ def run_workflow_llm(jd_text, client, config, *, application=None):
 def parse_args(argv=None):
     """命令参数层：把 argv 转成 JD 与输出根目录的 Path；argv 为 None 时读取终端参数，默认路径以本文件目录为基准。"""
     parser = argparse.ArgumentParser(description="本地 JD 四角色助手")
+    parser.add_argument("--provider", choices=["codex", "api"], help="模型后端；默认 Codex，API 必须手动选择")
     project_dir = Path(__file__).resolve().parent
     parser.add_argument(
         "--jd", type=Path, default=project_dir / "data" / "sample_jd.md"
@@ -117,7 +118,7 @@ def parse_args(argv=None):
 def execute_job(args):
     """任务连接层：接收解析后的参数，读取 JD、管理共享客户端、运行四角色并保存；只记录来源与模型名，返回 context、状态路径和可选报告路径。"""
     jd_text = load_jd(args.jd)
-    config = load_model_config()
+    config = load_model_config(args.provider) if args.provider else load_model_config()
     with create_client(config) as client:
         context = run_workflow_llm(jd_text, client, config)
     context["run"] = {

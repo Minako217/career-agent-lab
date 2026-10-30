@@ -13,22 +13,29 @@ DEFAULT_TIMEOUT = 120.0
 DEFAULT_RETRIES = 2
 
 
-def load_model_config():
+def load_model_config(provider=None):
     """加载项目 .env 并读取模型配置；已有环境变量优先，密钥不得写入日志或快照。
 
+    默认 CAREER_LLM_PROVIDER=codex；显式 api 才检查 API Key。
     可选环境变量：CAREER_MODEL、CAREER_REASONING_EFFORT、CAREER_ES_REASONING_EFFORT、
     CAREER_LLM_TIMEOUT（秒）、CAREER_LLM_RETRIES（SDK 对超时/429/5xx 的指数退避重试次数）。
     """
     env_path = Path(__file__).resolve().parent / ".env"
     load_dotenv(env_path, override=False)
 
-    api_key = os.environ.get("OPENAI_API_KEY")
-    if not api_key or not api_key.strip():
+    provider = provider or os.environ.get("CAREER_LLM_PROVIDER", "codex")
+    if provider not in ("codex", "api"):
+        raise ValueError("CAREER_LLM_PROVIDER 必须为 codex 或 api")
+    api_key = os.environ.get("OPENAI_API_KEY", "")
+    if provider == "api" and not api_key.strip():
         raise ValueError("未配置 OPENAI_API_KEY")
 
     effort = os.environ.get("CAREER_REASONING_EFFORT", DEFAULT_EFFORT)
     return {
-        "model": os.environ.get("CAREER_MODEL", DEFAULT_MODEL),
+        "provider": provider,
+        "model": (os.environ.get("CAREER_CODEX_MODEL") or "codex-default") if provider == "codex" else os.environ.get("CAREER_MODEL", DEFAULT_MODEL),
+        "codex_bin": os.environ.get("CAREER_CODEX_BIN", "codex"),
+        "codex_timeout": float(os.environ.get("CAREER_CODEX_TIMEOUT", "600")),
         "api_key": api_key.strip(),
         "reasoning_effort": effort,
         # ES 抽题与起草质量要求更高，默认给少量推理；输出上限已包含推理用量。
@@ -40,6 +47,9 @@ def load_model_config():
 
 def create_client(config):
     """客户端工厂：按配置设置超时与自动重试（SDK 对连接错误、超时、429、5xx 做指数退避）；创建本身不发送请求，调用方用 with 管理关闭。"""
+    if config.get("provider") == "codex":
+        from codex_backend import CodexClient
+        return CodexClient(config)
     return OpenAI(
         api_key=config["api_key"],
         base_url="https://api.openai.com/v1",
@@ -98,6 +108,8 @@ def request_once(client, config, input_text, *, max_output_tokens=128, images=No
     """
     if not isinstance(input_text, str) or not input_text.strip():
         raise ValueError("模型输入必须为非空字符串")
+    if config.get("provider") == "codex":
+        return client.request(input_text, images=images, schema=schema, effort=effort, tools=tools, include=include)
     payload = input_text
     if images:
         content = [{"type": "input_text", "text": input_text}]
@@ -147,8 +159,7 @@ if __name__ == "__main__":
         print("模型：", config["model"])
         print("密钥已配置：", bool(config["api_key"]))
         with create_client(config) as client:
-            print("API地址：", client.base_url)
-            print("自动重试次数：", client.max_retries)
+            print("运行后端：", config["provider"])
             response = request_once(client, config, "请只回复：连接成功")
             print("模型回复：", response.output_text)
             print("响应状态：", response.status)
