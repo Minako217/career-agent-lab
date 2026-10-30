@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo
 
 import applications as apps
 from es_capture import SNAPSHOT_ROOT
-from es_writer import squash
+from textnorm import squash
 from job_database import DEFAULT_DB, find_jobs
 from llm import json_schema
 

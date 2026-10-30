@@ -215,6 +215,14 @@ class FillTests(Base):
         self.assertEqual(page.locator('textarea[name="q1"]').input_value(), '')
         self.assertEqual(apps.get_application(self.app['id'], self.db)['status'], 'approved')
 
+    def test_version_without_locators_is_refused(self):
+        def strip(version):
+            for q in version['questions']:
+                q.pop('locator')
+        app, version = self.approved_version(strip)
+        with self.assertRaisesRegex(ValueError, '不是基于 ES 页面快照'):
+            self.fill(app, version, ['', 'y'])
+
     def test_label_mismatch_and_overlong_are_not_filled(self):
         def change(version):
             for q in version['questions']:

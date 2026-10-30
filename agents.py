@@ -60,13 +60,7 @@ def run_writer_llm(context, client, config):
     result = parse_writer_output(response.output_text)
     result = validate_writer_sections(result)
     result = validate_writer_content(result, context)
-    if "application" in context:
-        from es_writer import run_es_writer
-        try:
-            result["es"] = run_es_writer(context, client, config)
-        except Exception as error:
-            result["es"] = {"status":"ES处理失败", "error":f"{type(error).__name__}: {error}",
-                            "links":context["application"].get("links",[]), "questions":[], "answers":[]}
+    # ES 起草不在 writer 内：由 es_review.py 基于 ES 页面快照完成（含输入框定位，可直接填写）。
     return {
         "mode": "llm",
         **result,
@@ -79,11 +73,6 @@ def run_career_llm(context, client, config):
     response = request_once(client, config, input_text, max_output_tokens=2048 if "application" in context else 1024, schema=CAREER_SCHEMA)
     result = parse_career_output(response.output_text)
     result = validate_career_decision(result)
-    es=context["results"]["writer"].get("es",{})
-    hard_issues=[f"{a['question_id']}：{issue}" for a in es.get('answers',[]) for issue in a.get('issues',[]) if issue in ('超过长度上限','低于长度下限')]
-    if hard_issues:
-        result['approved']=False
-        result['issues']=list(dict.fromkeys(result['issues']+hard_issues))
     report = context["results"]["writer"]["draft"] if result["approved"] else None
     return {
         "mode": "llm",

@@ -139,20 +139,16 @@ class PrepareIntegrationTests(unittest.TestCase):
             self.assertEqual(code, 4)
             config.assert_not_called()
 
-    def test_run_records_llm_version(self):
+    def test_run_records_analysis_dir_without_version(self):
         import prepare_application as prep
-        es = {'questions': QUESTIONS, 'answers': answer(), 'sources': [{'url': 'https://company.test/es'}]}
-        context = {'results': {'career': {'approved': False, 'issues': ['语气过于口语']}}}
         with tempfile.TemporaryDirectory() as t:
             db = Path(t) / 'jobs.sqlite3'
-            record = prep.record_application(JOB, es, context, Path(t) / 'run', db)
-            self.assertEqual((record['status'], record['new_version'], record['es_url']), ('pending_review', 1, 'https://company.test/es'))
-            version = apps.get_version(record['id'], path=db)
-            self.assertEqual((version['career_approved'], version['career_issues']), (0, ['语气过于口语']))
-            # 没有答案（如等待题目）时只登记申请，不产生版本。
-            again = prep.record_application(JOB, {'questions': [], 'answers': []}, context, Path(t) / 'run2', db)
-            self.assertEqual((again['current_version'], again.get('new_version')), (1, None))
-
+            record = prep.record_application(JOB, {'results': {}}, Path(t) / 'run', db)
+            self.assertEqual((record['status'], record['current_version']), ('draft', None))
+            self.assertEqual(apps.latest_run_dir(record['id'], db), str(Path(t) / 'run'))
+            # 分析失败时只确保申请记录存在
+            again = prep.record_application(JOB, {'error': {'role': 'writer'}}, Path(t) / 'run2', db)
+            self.assertEqual(apps.latest_run_dir(again['id'], db), str(Path(t) / 'run'))
 
 if __name__ == '__main__':
     unittest.main()

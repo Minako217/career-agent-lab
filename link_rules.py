@@ -3,7 +3,7 @@ import re
 import unicodedata
 from urllib.parse import urlparse, urlunparse, parse_qsl, urlencode
 
-from es_writer import squash
+from textnorm import squash
 
 URL = re.compile(r'https?://[^\s<>"\'「」『』（）()、。，]+')
 TRAILING = '.,;:!?>]}）」'

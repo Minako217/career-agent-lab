@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
 from profile_manager import audit, apply_proposal, initialize, digest, write_json, load_profile, writer_facts, validate_proposal, extract_document
 from recommend_jobs import recommend, prefilter, validate_evaluations
 
@@ -30,14 +29,14 @@ def evaluation(j,score=20):
 
 class ProfileTests(unittest.TestCase):
     def test_legacy_migration_and_default_writer(self):
-        from prepare_application import read_facts
+        from profile_manager import load_profile, writer_facts
         with tempfile.TemporaryDirectory() as t:
             root=Path(t); p=profile()
             write_json(root/'agent_facts.json',p['facts']); write_json(root/'matching_preferences.json',p['preferences'])
             migrated=initialize(root)
             self.assertEqual(migrated['facts'],p['facts'])
-            with patch('prepare_application.DEFAULT_FACTS',root/'agent_facts.json'):
-                self.assertTrue(any(f['id']=='PROFILE_excluded_roles' for f in read_facts(None)))
+            # ES 起草（es_review）使用的事实：迁移后的档案 + 当前偏好
+            self.assertTrue(any(f['id']=='PROFILE_excluded_roles' for f in writer_facts(load_profile(root))))
     def test_apply_replace_is_persistent_and_stale_preview_rejected(self):
         with tempfile.TemporaryDirectory() as t:
             root=Path(t); p=profile(); write_json(root/'profile_store.json',p)

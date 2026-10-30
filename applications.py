@@ -74,7 +74,13 @@ def _v1_initial(db):
     db.execute('CREATE INDEX IF NOT EXISTS applications_status ON applications(status)')
 
 
-MIGRATIONS = [_v1_initial]
+def _v2_analysis_run_dir(db):
+    """版本 2：记录最近一次四角色岗位分析的输出目录（research 等），供 ES 起草复用；ES 不再由四角色生成。"""
+    if 'analysis_run_dir' not in {row[1] for row in db.execute('PRAGMA table_info(applications)')}:  # 可重复执行
+        db.execute('ALTER TABLE applications ADD COLUMN analysis_run_dir TEXT')
+
+
+MIGRATIONS = [_v1_initial, _v2_analysis_run_dir]
 
 
 def initialize(db):
@@ -291,10 +297,18 @@ def log_event(ref, action, note=None, path=DEFAULT_DB):
         return _log(db, _fetch(db, ref), action, note)
 
 
+def set_analysis_run(ref, run_dir, path=DEFAULT_DB):
+    """登记最近一次四角色岗位分析的输出目录（不改变状态）。"""
+    with transaction(path) as db:
+        return _log(db, _fetch(db, ref), 'analysis', str(run_dir), analysis_run_dir=str(run_dir))
+
+
 def latest_run_dir(ref, path=DEFAULT_DB):
-    """最近一次生成 ES 版本时的运行目录（含 research 等四角色输出）；没有时为 None。"""
+    """最近一次四角色岗位分析的输出目录；旧记录退回到早期由四角色生成 ES 版本时保存的目录。没有时为 None。"""
     with transaction(path) as db:
         app = _fetch(db, ref)
+        if app.get('analysis_run_dir'):
+            return app['analysis_run_dir']
         row = db.execute('SELECT run_dir FROM es_versions WHERE application_id=? AND run_dir IS NOT NULL ORDER BY version DESC LIMIT 1',
                          (app['id'],)).fetchone()
         return row['run_dir'] if row else None

@@ -17,7 +17,7 @@ import applications as apps
 from es_review import measure
 import es_browser as eb
 import es_capture as ec
-from es_writer import squash
+from textnorm import squash
 from job_database import DEFAULT_DB
 
 READ_LENGTH_JS = 'e => (e.value !== undefined ? e.value : e.innerText).replace(/\\r\\n/g, "\\n").length'
@@ -27,6 +27,15 @@ def same_frame(a, b):
     """frame 地址比较只看主机与路径（查询参数常含会话令牌，每次不同）。"""
     pa, pb = urlparse(a or ''), urlparse(b or '')
     return (pa.hostname, pa.path.rstrip('/')) == (pb.hostname, pb.path.rstrip('/'))
+
+
+def require_fillable(version):
+    """只有基于 ES 页面快照的版本（每道有答案的题都带输入框定位器）才能自动填写；早期由四角色生成的版本不行。"""
+    answered = {a['question_id'] for a in version['answers']}
+    missing = [q['question_id'] for q in version['questions'] if q['question_id'] in answered and not q.get('locator')]
+    if missing:
+        raise ValueError(f"版本 {version['version']} 的题目 {', '.join(missing)} 没有页面输入框信息（不是基于 ES 页面快照起草的），"
+                         '无法自动填写；请先用 es_browser.py 采集 ES 页面，再用 es_review.py draft 起草')
 
 
 def plan(version, snapshot, done):
@@ -86,6 +95,7 @@ def fill_page(page, items, prompt=input, out=print):
 
 def fill_loop(app, version, browser, db=DEFAULT_DB, prompt=input, out=print):
     """回车=核对并填写当前页面；q=结束。全部答案填完后记录 filled。返回已填写的 question_id 集合。"""
+    require_fillable(version)
     targets = {a['question_id'] for a in version['answers']}
     done = set()
     out('操作：回车=核对并填写当前页面  q=结束（程序不会点击页面上的任何按钮）')
@@ -138,6 +148,7 @@ def main(argv=None):
         if app['status'] not in ('approved', 'filled') or app['approved_version'] != app['current_version']:
             raise ValueError(f"申请 {app['id']} 当前为 {app['status']}，当前版本尚未批准；请先运行 es_review.py review {app['id']}")
         version = apps.get_version(app['id'], path=args.db)
+        require_fillable(version)  # 打开浏览器之前就拒绝
         url = app['es_url'] or version['questions'][0]['page_url']
         print(f"申请 ID {app['id']}：{app['company'] or ''}｜{app['title'] or ''}；填写版本 {version['version']}")
         print('打开：', url)

@@ -18,7 +18,7 @@ from urllib.parse import urlparse
 from bs4 import BeautifulSoup
 
 import applications as apps
-from es_writer import squash
+from textnorm import squash
 from job_database import DEFAULT_DB, find_jobs
 from llm import load_model_config, create_client, request_once, json_schema, parse_json, searched_urls, usage_of
 from link_rules import ATS, name_keys, score as link_score, strip_tracking, site

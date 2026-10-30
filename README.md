@@ -11,7 +11,7 @@ run_jobs.py ──► data/jobs_master.sqlite3 ◄── profile_manager.py（�
                      │
         ┌────────────┼────────────────────┐
   browse_jobs.py  recommend_jobs.py   prepare_application.py
-  （浏览/筛选）    （3–5 个推荐）        （scout → research → writer(+ES) → career）
+  （浏览/筛选）    （3–5 个推荐）        （scout → research → writer → career）
                                            │
                                      applications.py（申请状态：审核、批准、提交记录）
 ```
@@ -22,7 +22,7 @@ run_jobs.py ──► data/jobs_master.sqlite3 ◄── profile_manager.py（�
 | 浏览岗位 | `.venv/bin/python browse_jobs.py --from-date 2026-10-28` | [docs/MASTER_DATABASE.md](docs/MASTER_DATABASE.md)、[docs/KEYWORD_SYNONYMS.md](docs/KEYWORD_SYNONYMS.md) |
 | 个人档案 | `.venv/bin/python profile_manager.py check` | [docs/PROFILE_RECOMMENDATIONS.md](docs/PROFILE_RECOMMENDATIONS.md) |
 | 岗位推荐 | `.venv/bin/python recommend_jobs.py --allow-profile-api-transfer` | 同上 |
-| 岗位分析 + ES 草稿 | `.venv/bin/python prepare_application.py "岗位标题或链接" --run` | [docs/APPLICATION_WORKFLOW.md](docs/APPLICATION_WORKFLOW.md) |
+| 岗位分析（四角色，只发送 JD） | `.venv/bin/python prepare_application.py "岗位标题或链接" --run` | [docs/APPLICATION_WORKFLOW.md](docs/APPLICATION_WORKFLOW.md) |
 | 审核与申请状态 | `.venv/bin/python applications.py list` | 见下文 |
 | 判断是否要写 ES、找官网入口 | `.venv/bin/python es_locator.py "岗位名或外资就活链接"` | 见下文「读取登录后的 ES 页面」 |
 | 起草 ES 并审核 | `.venv/bin/python es_review.py draft 1 --allow-profile-transfer` | 见下文「ES 起草、审核与填写」 |
@@ -40,7 +40,7 @@ draft → pending_review ⇄ revised → approved → filled → submitted（终
                                       ↘ withdrawn（reopen 回到 draft）
 ```
 
-- `prepare_application.py --run` 生成完整答案后，自动保存为新版本，状态变为 `pending_review`。
+- `es_review.py draft` 起草后保存为新版本，状态变为 `pending_review`；本人修改稿（`es_review.py import`）为 `revised`。
 - 产生新版本会撤销此前的批准；只能批准当前版本。
 - 答案超出或不足长度限制、或仍含【待补充】占位时，不能批准。
 - `submitted` 后不再接受新版本；`prepare_application.py` 也会在调用模型前拒绝运行（退出码 4）。
@@ -140,7 +140,7 @@ python3 -m venv .venv
 ```text
 main.py / agents.py / prompts.py / *_output.py / storage.py   四角色流程与输出校验
 llm.py                 模型配置、客户端、请求、结构化输出
-es_writer.py           ES 入口候选、题目抽取、逐题起草
+textnorm.py            文本归一化（证据比对、标签匹配）
 link_rules.py          ES 入口链接共用规则：URL 提取、打分、排除、公司名匹配
 db_migrations.py       按组件记录的数据库结构版本与迁移
 es_locator.py          判断是否需要 ES（引用 JD 原文）、网页搜索官网新卒エントリー入口并核对
@@ -149,7 +149,7 @@ es_review.py           ES 起草（基于快照）、终端审核、Word/Markdow
 es_fill.py             按批准版本逐题核对并填写到网页（不点击任何按钮）
 es_capture.py          ES 页面 DOM 采集：字段结构、字数限制、定位器、分类与本地快照
 es_browser.py          持久化浏览器会话、页面类型判断、本人导航下的读取循环
-prepare_application.py 岗位定位 → 四角色 + ES → 登记申请版本
+prepare_application.py 岗位定位 → 四角色岗位分析 → 登记申请与分析目录（不起草 ES）
 applications.py        申请状态、ES 版本、事件日志
 profile_manager.py     个人档案导入/确认/缺口检查
 recommend_jobs.py      岗位匹配推荐

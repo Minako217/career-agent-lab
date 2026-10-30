@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 from bs4 import BeautifulSoup
 
 import applications as apps
-from es_writer import squash
+from textnorm import squash
 from job_database import DEFAULT_DB
 from link_rules import URL, TRAILING, is_platform, excluded, name_keys, score
 

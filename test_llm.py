@@ -46,6 +46,18 @@ class RequestTests(unittest.TestCase):
             call(url='https://a.test/'), SimpleNamespace(type='message', content=[])])
         self.assertEqual(searched_urls(response), ['https://a.test/', 'https://b.test/'])
 
+    def test_image_input_payload(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as t:
+            p = Path(t) / 'screen.png'
+            p.write_bytes(b'image fixture')
+            client = client_returning('ok')
+            request_once(client, {'model': 'test'}, 'Read this', images=[p])
+            payload = client.responses.create.call_args.kwargs['input'][0]['content']
+            self.assertEqual(payload[1]['type'], 'input_image')
+            self.assertTrue(payload[1]['image_url'].startswith('data:image/png;base64,'))
+
     def test_client_retries_and_timeout_from_config(self):
         with patch('llm.OpenAI') as openai:
             create_client({'api_key': 'k', 'timeout': 90.0, 'max_retries': 3})
