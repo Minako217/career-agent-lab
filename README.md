@@ -25,6 +25,8 @@ run_jobs.py ──► data/jobs_master.sqlite3 ◄── profile_manager.py（�
 | 岗位分析 + ES 草稿 | `.venv/bin/python prepare_application.py "岗位标题或链接" --run` | [docs/APPLICATION_WORKFLOW.md](docs/APPLICATION_WORKFLOW.md) |
 | 审核与申请状态 | `.venv/bin/python applications.py list` | 见下文 |
 | 判断是否要写 ES、找官网入口 | `.venv/bin/python es_locator.py "岗位名或外资就活链接"` | 见下文「读取登录后的 ES 页面」 |
+| 起草 ES 并审核 | `.venv/bin/python es_review.py draft 1 --allow-profile-transfer` | 见下文「ES 起草、审核与填写」 |
+| 填写到网页（本人提交） | `.venv/bin/python es_fill.py 1` | 同上 |
 | 从应募邮件登记 ES 入口（备用） | `.venv/bin/python mail_intake.py 1 --eml 邮件.eml` | 见下文「读取登录后的 ES 页面」 |
 | 打开 ES 页面（本人登录） | `.venv/bin/python es_browser.py 1` | 见下文「读取登录后的 ES 页面」 |
 | 单份本地 JD 解读（原四角色入口） | `.venv/bin/python main.py --jd data/sample_jd.md` | [docs/LEARNING_LOG.md](docs/LEARNING_LOG.md) |
@@ -50,7 +52,20 @@ draft → pending_review ⇄ revised → approved → filled → submitted（终
 .venv/bin/python applications.py submitted 1 --note "在企业マイページ提交"
 ```
 
-上传修改稿（txt/docx）和自动填写提交属于后续阶段，尚未实现。
+## ES 起草、审核与填写
+
+```bash
+.venv/bin/python es_browser.py 1                                   # 在 ES 页面按回车采集题目（快照）
+.venv/bin/python es_review.py draft 1 --allow-profile-transfer     # 起草 → 审核（y 批准 / n 导出修改表）
+.venv/bin/python es_review.py import 1 "outputs/es_review/app1/ES修改表_v1_….docx"   # 读入修改稿 → 审核
+.venv/bin/python es_fill.py 1                                      # 填入网页；提交由本人点击
+.venv/bin/python applications.py submitted 1                       # 本人提交后记录
+```
+
+- **起草**：取最新快照中的作文类字段，结合 JD、research 输出与已确认的个人事实逐题起草；模型对每个字段选择 write 或 skip（可选备注、依赖本人选择的追加问题、介绍人姓名等由本人填写）。只发送作文题与选择题标签，不发送姓名、联系方式等字段和页面全文；需 `--allow-profile-transfer`（默认 Codex，`--provider api` 切换）。
+- **审核**：终端逐题显示答案、字数与待补充事实；`y` 批准，`n` 导出修改表（默认 Word，`--format md` 为 Markdown），回车稍后再审（`es_review.py review 1`）。超字数、低于下限或仍有【待补充】时不能批准，`y` 也会导出修改表。
+- **修改表**：保存在 `outputs/es_review/app<ID>/`（不进 git）。只修改【回答开始】与【回答结束】之间的文字；回答留空表示该字段不自动填写。`import` 会核对申请 ID 与题目标记，读入为新版本（本人修改稿）并再次审核。
+- **填写**：沿用 es_browser 的登录状态打开 ES 页面；本人导航到 ES 页后按回车，程序重新采集页面，按「定位器 + 题目标签」逐题核对，列出将填写的题目并请本人确认后填写，再读回字数。标签不一致、定位器不唯一、超过页面字数上限的题目不填写；已有内容的输入框逐题询问是否覆盖。个人信息与选择题不填写。**程序从不点击任何按钮**；全部题目填写后状态记为 `filled`，浏览器在本人按回车后才关闭（关闭前请提交或保存草稿）。
 
 ## 读取登录后的 ES 页面（阶段 2，开发中）
 
@@ -130,6 +145,8 @@ link_rules.py          ES 入口链接共用规则：URL 提取、打分、排�
 db_migrations.py       按组件记录的数据库结构版本与迁移
 es_locator.py          判断是否需要 ES（引用 JD 原文）、网页搜索官网新卒エントリー入口并核对
 mail_intake.py         从应募邮件提取 ES/マイページ候选链接（规则打分、遮盖登录信息）
+es_review.py           ES 起草（基于快照）、终端审核、Word/Markdown 修改表导出与读入
+es_fill.py             按批准版本逐题核对并填写到网页（不点击任何按钮）
 es_capture.py          ES 页面 DOM 采集：字段结构、字数限制、定位器、分类与本地快照
 es_browser.py          持久化浏览器会话、页面类型判断、本人导航下的读取循环
 prepare_application.py 岗位定位 → 四角色 + ES → 登记申请版本
