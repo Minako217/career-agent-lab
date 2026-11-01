@@ -27,19 +27,19 @@
 
 ```bash
 # 本地查看与检查：不发送网络请求
-.venv/bin/python profile_manager.py show
-.venv/bin/python profile_manager.py check
+.venv/bin/python -m career profile show
+.venv/bin/python -m career profile check
 # 中文别名同样有效
-.venv/bin/python profile_manager.py 检查我的信息遗漏
+.venv/bin/python -m career profile 检查我的信息遗漏
 ```
 
 文字/PDF抽取使用现有模型配置，需要把原始资料与当前档案中的事实和偏好发送至 OpenAI API。明确同意本次传输后，执行：
 
 ```bash
-.venv/bin/python profile_manager.py import \
+.venv/bin/python -m career profile import \
   --file "/绝对路径/简历.pdf" --allow-profile-api-transfer
 
-.venv/bin/python profile_manager.py update \
+.venv/bin/python -m career profile update \
   --text "我的实习可参加时间改为2027年2月至3月，每周4天" \
   --allow-profile-api-transfer
 ```
@@ -47,7 +47,7 @@
 两条命令都先生成变更预览，打印事实、偏好变化、来源依据及待补充问题。确认后运行其打印的命令：
 
 ```bash
-.venv/bin/python profile_manager.py confirm --file "/实际生成的pending文件.json"
+.venv/bin/python -m career profile confirm --file "/实际生成的pending文件.json"
 ```
 
 确认使用原子替换保存档案并保留旧版本；若预览期间档案已经更新，则拒绝套用过期预览。新资料和旧事实冲突时需在预览中核对替换项。证据匹配校验能检查引文是否存在，但不能保证模型的所有语义判断正确，确认时仍需查看。
@@ -59,35 +59,35 @@ PDF支持可提取文字的简历，保留页码来源。任何一页无法可�
 先检查档案与数据库，不调用模型：
 
 ```bash
-.venv/bin/python recommend_jobs.py --check-only
+.venv/bin/python -m career recommend --check-only
 ```
 
 确认允许把已保存的个人事实、偏好和岗位数据发送至 OpenAI API 进行匹配后：
 
 ```bash
-.venv/bin/python recommend_jobs.py --count 5 --allow-profile-api-transfer
+.venv/bin/python -m career recommend --count 5 --allow-profile-api-transfer
 ```
 
 `--count` 可以为3、4、5；默认5。通过 `--db /绝对路径/jobs.sqlite3` 可指定某轮数据。默认读取 `data/jobs_master.sqlite3` 总库的当前去重岗位；无总库时才读取 `outputs/job-collection` 下的历史批次。每轮生成新的 `outputs/recommendations/日期_时间/`，包含 `recommendations.md` 和 `recommendations.json`。总库说明见 [MASTER_DATABASE.md](MASTER_DATABASE.md)。
 
 推荐先排除无法提取JD、明确不接受的咨询职种、所有已知平台批次均已截止等情况；对其余所有岗位分批评估。模型比较职种（30）、技能（30）、经历（20）、实际条件（20），保存个人事实ID、岗位原文、具体缺口和待核实项。排序先考虑已知资格可满足的岗位，再考虑资格待核实的候选，同组按分数降序。
 
-每批都验证URL不能增删、引用必须存在、事实ID必须有效、评分范围合法。批次失败会逐岗重试一次；仍然失败时结果显式标为部分结果，不能称全库最优。候选不足3个时不凑数。分数是辅助比较，不是录用概率。不会自动运行所有候选的四角色ES流程；选定岗位后再调用 `prepare_application.py`。
+每批都验证URL不能增删、引用必须存在、事实ID必须有效、评分范围合法。批次失败会逐岗重试一次；仍然失败时结果显式标为部分结果，不能称全库最优。候选不足3个时不凑数。分数是辅助比较，不是录用概率。不会自动运行所有候选的四角色ES流程；选定岗位后再运行 `python -m career apply` 或 `python -m career analyze`。
 
 注意：推荐依据是数据库快照，不自动确认当前网站仍在招聘。岗位过期、最近修改、公司新卒资格、签证支持和具体实习日程需要投递前核实。用户未确认的商务语言水平、框架独立开发能力不会从考试成绩或工具名称推定。日期异常、缺失资料不会被写成已经满足。
 
 ## 限定范围内推荐
 
-`recommend_jobs.py` 支持与浏览命令相同的筛选条件。先筛选、按 URL 去重，再执行原有资格检查与个人匹配。多个字段同时满足；同字段地点/公司/职种/选考性质可重复，满足任一即可；多个关键词须全部匹配，默认跨语言同义词模式。
+`python -m career recommend` 支持与浏览命令相同的筛选条件。先筛选、按 URL 去重，再执行原有资格检查与个人匹配。多个字段同时满足；同字段地点/公司/职种/选考性质可重复，满足任一即可；多个关键词须全部匹配，默认跨语言同义词模式。
 
 ```bash
 # 先本地查看范围与候选数量，不调用模型
-.venv/bin/python recommend_jobs.py --check-only \
+.venv/bin/python -m career recommend --check-only \
   --from-time "2026-10-28 17:00" \
   --location "東京" --selection "实习" --keyword "ai agent"
 
 # 在相同范围内推荐最多 5 个岗位
-.venv/bin/python recommend_jobs.py --count 5 --allow-profile-api-transfer \
+.venv/bin/python -m career recommend --count 5 --allow-profile-api-transfer \
   --from-time "2026-10-28 17:00" \
   --location "東京" --selection "实习" --keyword "ai agent"
 ```
@@ -111,7 +111,7 @@ PDF支持可提取文字的简历，保留页码来源。任何一页无法可�
 | `--sort-by event-end` | 活动结束日期，由近到远 |
 
 ```bash
-.venv/bin/python recommend_jobs.py \
+.venv/bin/python -m career recommend \
   --count 5 --allow-profile-api-transfer \
   --selection "本选考" --location "東京" \
   --sort-by deadline
@@ -135,7 +135,7 @@ PDF支持可提取文字的简历，保留页码来源。任何一页无法可�
 ## 验证
 
 ```bash
-.venv/bin/python -m unittest test_profile_recommendation test_prepare_application test_run_jobs test_collect_jobs -v
+.venv/bin/python -m unittest tests.test_profile_recommendation tests.test_prepare_application tests.test_run_jobs tests.test_collect_jobs -v
 ```
 
 覆盖持久迁移、更新及旧预览保护、证据约束、过期信息、咨询职种与公司区分、多批次截止、全库排序、不足数量和模型失败等情形。模拟模型测试证明流程控制，不证明真实模型排序质量；真实模型验收须获得个人资料外发授权。

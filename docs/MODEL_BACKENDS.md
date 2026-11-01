@@ -4,18 +4,18 @@
 
 ```bash
 # 默认 Codex：推荐岗位
-.venv/bin/python recommend_jobs.py --count 5 --allow-profile-transfer
+.venv/bin/python -m career recommend --count 5 --allow-profile-transfer
 # 明确使用 API（需要 OPENAI_API_KEY，按 API 计费）
-.venv/bin/python recommend_jobs.py --provider api --count 5 --allow-profile-transfer
+.venv/bin/python -m career recommend --provider api --count 5 --allow-profile-transfer
 # 四角色与 ES 草稿
-.venv/bin/python prepare_application.py "岗位标题或链接" --run --provider codex
+.venv/bin/python -m career analyze "岗位标题或链接" --run --provider codex
 # 导入资料（先生成预览）
-.venv/bin/python profile_manager.py import --file "简历.pdf" --allow-profile-transfer
+.venv/bin/python -m career profile import --file "简历.pdf" --allow-profile-transfer
 ```
 
 日期、地点、选考性质、关键词和排序参数均可继续组合。旧的 `--allow-profile-api-transfer` 仍作为 `--allow-profile-transfer` 的兼容别名；两者均授权本次向 OpenAI 所选后端发送资料，Codex 不是离线模型。
 
-`main.py` 也支持 `--provider`。所有通过 llm.py 的入口均可用环境变量 `CAREER_LLM_PROVIDER=api` 手动选择 API；命令行选项优先。没有选择时为 codex。
+`python -m career report` 也支持 `--provider`。所有通过 `career/core/llm.py` 的入口均可用环境变量 `CAREER_LLM_PROVIDER=api` 手动选择 API；命令行选项优先。没有选择时为 codex。
 
 首次使用运行 `codex login`，选择 ChatGPT 登录；`codex login status` 应显示 `Logged in using ChatGPT`。API Key 登录将被 Codex 后端拒绝。额度、登录、网络错误不会自动切换 API；岗位推荐遇到 Codex 执行错误会停止后续请求并保存已完成的部分结果。
 

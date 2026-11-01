@@ -1,13 +1,13 @@
 # 招聘页面批量采集脚本
 
-入口为 `run_jobs.py`。它独立于原来的四角色 agent，不需要 LLM API，也不进入 ES 填写或提交环节。
+入口为 `python -m career collect`（`career/jobs/run_jobs.py`）。它独立于原来的四角色 agent，不需要 LLM API，也不进入 ES 填写或提交环节。
 
 ## 直接运行
 
 在 `career-agent-lab` 目录打开终端：
 
 ```bash
-.venv/bin/python run_jobs.py "https://gaishishukatsu.com/engineer/recruiting_info"
+.venv/bin/python -m career collect "https://gaishishukatsu.com/engineer/recruiting_info"
 ```
 
 替换引号中的地址即可。首次试跑可加 `--limit 3`。脚本逐个抓取列表中发现的岗位，默认请求间隔 1 秒。每轮创建 `outputs/job-collection/日期_时间/`，不覆盖历史数据库。
@@ -20,7 +20,7 @@ python3 -m venv .venv
 .venv/bin/python -m playwright install chromium
 ```
 
-Excel 由 `job_collection/export_excel.py`（openpyxl）生成，随 `requirements-collection.txt` 安装，无需 Node 或其他外部运行库。
+Excel 由 `career/jobs/job_collection/export_excel.py`（openpyxl）生成，随 `requirements-collection.txt` 安装，无需 Node 或其他外部运行库。
 
 ## 输出文件
 
@@ -41,7 +41,7 @@ Excel 由 `job_collection/export_excel.py`（openpyxl）生成，随 `requiremen
 4. 没有来源字段写 `【未提供】`；发现线索但无法可靠解析、年份不明或平台日期异常时写 `【提取待核实】` 并保留线索。复杂省略日期、跨日安排、协商时间仍可能需要人工核实。
 5. 选考性质可同时有实习、说明会、本选考等，并保留“可能实施”“后续邀请”等条件。应聘条件中出现“实习经历”不会直接被当作该岗位包含实习。
 6. 行业依赖页面提供的企业分类，职种依赖标题/职种标签；证据不足标为待核实。相关企业/申请链接保留，但不擅自认定所有外链都是官网。
-7. `job_collection/reviewed.json` 保存之前用户通过的 73 条审阅结果，以岗位 URL 和正文、日程、分类来源指纹匹配；相同来源才复用，页面变化后自动重新提取。它不是按本轮 id 套用旧数据。使用 `--no-reviewed` 可单独检验通用规则。
+7. `data/reviewed.json` 保存之前用户通过的 73 条审阅结果，以岗位 URL 和正文、日程、分类来源指纹匹配；相同来源才复用，页面变化后自动重新提取。它不是按本轮 id 套用旧数据。使用 `--no-reviewed` 可单独检验通用规则。
 
 ## 网站支持范围
 
@@ -71,21 +71,21 @@ Excel 由 `job_collection/export_excel.py`（openpyxl）生成，随 `requiremen
 日期选择器必须指向平台对应日期字段；能直接解析 ISO 格式，其他表达保留原值并标为待核实。选择器不能包含申请提交按钮。若岗位详情确实跨域，可设置 `allow_external_details: true`，并确保 `link_selector` 只匹配岗位链接。
 
 ```bash
-.venv/bin/python run_jobs.py "https://example.com/careers" --config site.json
+.venv/bin/python -m career collect "https://example.com/careers" --config site.json
 ```
 
 ## 重放、导出与检查
 
 ```bash
 # 使用历史原始页面离线重放全部流程
-.venv/bin/python run_jobs.py --snapshot-dir outputs/job-collection/20261027_verified
+.venv/bin/python -m career collect --snapshot-dir outputs/job-collection/20261027_verified
 
 # Excel 环境不可用时先保留数据库、正文；之后补导出
-.venv/bin/python run_jobs.py "https://gaishishukatsu.com/engineer/recruiting_info" --no-excel
-.venv/bin/python run_jobs.py --export-only outputs/job-collection/具体运行目录
+.venv/bin/python -m career collect "https://gaishishukatsu.com/engineer/recruiting_info" --no-excel
+.venv/bin/python -m career collect --export-only outputs/job-collection/具体运行目录
 
 # 回归测试
-.venv/bin/python -m unittest test_run_jobs test_collect_jobs -v
+.venv/bin/python -m unittest tests.test_run_jobs tests.test_collect_jobs -v
 ```
 
 退出码：0 为运行完成且岗位均可提取（仍可能有缺失/待核实字段）；1 为整轮流程未完成；2 为已处理完成但存在失败岗位。`--export-only` 会重新生成所指定目录里的 Excel，不改 SQLite 或 Markdown。

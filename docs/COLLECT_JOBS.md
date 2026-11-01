@@ -1,6 +1,6 @@
 # 第一阶段：批量采集外资就活岗位
 
-第一版独立采集入口，不改变 main.py、agents.py、prompts.py 和原有四角色流程。
+第一版独立采集入口（`career/jobs/collect_jobs.py`），已由 `python -m career collect` 取代，保留为单列表页采集与解析函数库。
 
 ```text
 列表 URL → 浏览器渲染并读取列表 → 逐条读取详情页
@@ -15,7 +15,7 @@
 ```sh
 .venv/bin/python -m pip install -r requirements-collection.txt
 .venv/bin/python -m playwright install chromium
-.venv/bin/python collect_jobs.py --list-url https://gaishishukatsu.com/engineer/recruiting_info
+.venv/bin/python -m career.jobs.collect_jobs --list-url https://gaishishukatsu.com/engineer/recruiting_info
 ```
 
 首次环境配置后，只需最后一条命令。测试前 3 条可增加 `--limit 3`；默认逐条间隔 1 秒。此入口不调用模型、不产生模型费用。退出码 0 表示所选条目均提取到正文，2 表示部分失败，1 表示列表或运行失败；不代表所有字段完整。
@@ -70,7 +70,7 @@ WHERE status <> '无法提取岗位信息';
 ## 验证
 
 ```sh
-.venv/bin/python -m unittest discover -s . -p test_collect_jobs.py -v
+.venv/bin/python -m unittest tests.test_collect_jobs -v
 ```
 
 离线测试覆盖直接/编码链接、归档链接、去重及域名范围、隐藏正文拒绝、空日期、相对链接、单条失败隔离与数据库输出。

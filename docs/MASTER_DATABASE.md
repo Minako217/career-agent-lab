@@ -5,7 +5,7 @@
 ## 每次采集自动写入
 
 ```bash
-.venv/bin/python run_jobs.py "招聘列表URL"
+.venv/bin/python -m career collect "招聘列表URL"
 ```
 
 原来的 Markdown、jobs.sqlite3、jobs_only.sqlite3、Excel 仍按批次输出。同时自动同步到总库。`--no-excel` 和历史快照重放也会同步；`--export-only` 只导出表格，不新增采集批次。自定义总库用 `--master-db /绝对路径/总库.sqlite3`，此时后续查询/推荐也需用 `--db` 指向该库。
@@ -44,11 +44,11 @@
 
 ```bash
 # 2026-10-28 17:00 起至现在，东京、实习、工作内容含 Python
-.venv/bin/python browse_jobs.py --from-time "2026-10-28 17:00" \
+.venv/bin/python -m career browse --from-time "2026-10-28 17:00" \
   --location "東京" --selection "实习" --content-keyword "Python"
 
 # 指定结束时刻，东京或大阪，工作内容同时含 Python 与 SQL
-.venv/bin/python browse_jobs.py \
+.venv/bin/python -m career browse \
   --from-time "2026-10-28 17:00" --to-time "2026-10-28 18:30:00" \
   --location "東京" --location "大阪" --selection "实习" \
   --content-keyword "Python" --content-keyword "SQL"
@@ -63,14 +63,14 @@
 关键词默认使用 `--keyword-mode fuzzy`。例如输入 `ai agent`，可识别 `AI AGENT`、`ＡＩ ＡＧＥＮＴ`、`AIエージェント`、`AI エージェント`、`AI智能体`、`人工智能体` 等。支持大小写、全半角、词间空格与连字符变体，并使用英文词边界减少误匹配（例如 AI 不会命中 mail）。多个关键词仍须分别命中，同一个关键词的同义表达满足一个即可。
 
 ```bash
-.venv/bin/python browse_jobs.py --from-time "2026-10-28 17:00" \
+.venv/bin/python -m career browse --from-time "2026-10-28 17:00" \
   --location "東京" --selection "实习" --keyword "ai agent"
 
 # 只查询岗位内容列，并要求同时出现 Python
-.venv/bin/python browse_jobs.py --content-keyword "ai agent" --content-keyword "Python"
+.venv/bin/python -m career browse --content-keyword "ai agent" --content-keyword "Python"
 
 # 关闭同义词扩展，使用原来的不区分大小写子串匹配
-.venv/bin/python browse_jobs.py --keyword "ai agent" --keyword-mode literal
+.venv/bin/python -m career browse --keyword "ai agent" --keyword-mode literal
 ```
 
 输出会列出扩展词，并为每条岗位提供 `keyword_matches`，包含原始命中文字、所属字段和原文片段。JSON 输出同样保留这些依据。它表示提及该概念，不保证该技术是岗位核心职责，也不判断否定语义。
@@ -89,27 +89,27 @@
 
 ```bash
 # 查看当前全部去重岗位
-.venv/bin/python browse_jobs.py
+.venv/bin/python -m career browse
 
 # 东京的实习，正文或标题含 Python
-.venv/bin/python browse_jobs.py --location "東京" --selection "实习" --keyword "Python"
+.venv/bin/python -m career browse --location "東京" --selection "实习" --keyword "Python"
 
 # 按公司、职种组合筛选
-.venv/bin/python browse_jobs.py --company "レイス" --role "数据科学"
+.venv/bin/python -m career browse --company "レイス" --role "数据科学"
 
 # 最近一次入库在某个日期范围内的岗位（含起止日全天，日本时间）
-.venv/bin/python browse_jobs.py --date-field last_imported_at \
+.venv/bin/python -m career browse --date-field last_imported_at \
   --from-date 2026-10-28 --to-date 2026-10-31
 
 # 查看该日期范围内每次采集的历史，而非只看最新版本
-.venv/bin/python browse_jobs.py --history \
+.venv/bin/python -m career browse --history \
   --from-date 2026-10-28 --to-date 2026-10-31
 
 # 输出完整 JSON，可供进一步处理
-.venv/bin/python browse_jobs.py --role "开发" --json
+.venv/bin/python -m career browse --role "开发" --json
 
 # 总库统计
-.venv/bin/python job_database.py stats
+.venv/bin/python -m career db stats
 ```
 
 默认日期字段是 `imported_at`，有范围时按上述采集快照规则查询。`--date-field first_imported_at` 按当前表最早已知入库时间筛选；`last_imported_at` 按最近已知入库时间筛选；`master_added_at` 按首次加入总库时间筛选。这三种方式返回当前版本。历史模式仅支持每次采集的 `imported_at`，不包括人工修改版本。`--unknown-only` 可单独查看未知时间，不能与日期范围同时使用。`--from-date`/`--to-date` 仍支持整日查询，不能和同方向的 `--from-time`/`--to-time` 同时使用。
@@ -129,14 +129,14 @@ ORDER BY id;
 导入已有批次或在同步失败后重试：
 
 ```bash
-.venv/bin/python job_database.py import \
+.venv/bin/python -m career db import \
   outputs/job-collection/某批次/jobs.sqlite3
 ```
 
 人工更新时，准备一个 UTF-8 JSON 文件，例如 `{"location":"工作地点：東京都港区"}`，然后执行：
 
 ```bash
-.venv/bin/python job_database.py update 59 --file "/绝对路径/字段更新.json"
+.venv/bin/python -m career db update 59 --file "/绝对路径/字段更新.json"
 ```
 
 ID 使用总库 ID。命令更新指定字段并保留历史，不修改批次数据库和原 Excel。ID、URL、来源路径、采集与入库时间不允许通过此入口修改。下一次较新的成功采集仍可能更新人工修改的字段；人工修改不是永久锁定。总库可以使用标准 SQLite 工具读写，但直接 SQL 修改不会自动记录历史，建议通过上述入口更新。
@@ -146,5 +146,5 @@ ID 使用总库 ID。命令更新指定字段并保留历史，不修改批次�
 ## 验证
 
 ```bash
-.venv/bin/python -m unittest test_keyword_search test_job_database test_run_jobs test_collect_jobs test_prepare_application test_profile_recommendation
+.venv/bin/python -m unittest tests.test_keyword_search tests.test_job_database tests.test_run_jobs tests.test_collect_jobs tests.test_prepare_application tests.test_profile_recommendation
 ```
