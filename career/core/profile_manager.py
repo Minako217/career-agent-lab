@@ -122,20 +122,24 @@ def validate_proposal(changes, text, profile):
         if k not in FIELDS: raise ValueError('未知偏好字段：'+k)
         evidence=changes.get('preference_evidence',{}).get(k)
         if not isinstance(evidence,str) or not evidence or evidence not in text: raise ValueError('偏好缺少原文依据：'+k)
-        if k in ('recruitment_types','primary_roles','also_accepted_roles','excluded_roles'):
-            if not isinstance(v,list) or any(not isinstance(x,str) for x in v): raise ValueError('偏好列表格式错误')
-        elif k=='full_time_experience':
-            if v is not None and type(v) is not bool: raise ValueError('全职经历须为布尔或null')
-        elif k=='visa_support_needed':
-            if v is not None and type(v) is not bool and v!='不确定': raise ValueError('签证支持值不支持')
-        elif k=='internship_availability':
-            if not isinstance(v,dict): raise ValueError('实习时间须为对象')
-            for month in ('start_month','end_month'):
-                if v.get(month): date.fromisoformat(v[month]+'-01')
-            if v.get('days_per_week') is not None and (type(v['days_per_week']) is not int or not 1<=v['days_per_week']<=7): raise ValueError('每周实习天数须在1-7之间')
-        elif v is not None:
-            if not isinstance(v,str): raise ValueError('偏好应为字符串或null')
-            if k.endswith('_month'): date.fromisoformat(v+'-01')
+        check_preference(k,v)
+
+
+def check_preference(k, v):
+    if k in ('recruitment_types','primary_roles','also_accepted_roles','excluded_roles'):
+        if not isinstance(v,list) or any(not isinstance(x,str) for x in v): raise ValueError('偏好列表格式错误')
+    elif k=='full_time_experience':
+        if v is not None and type(v) is not bool: raise ValueError('全职经历须为布尔或null')
+    elif k=='visa_support_needed':
+        if v is not None and type(v) is not bool and v!='不确定': raise ValueError('签证支持值不支持')
+    elif k=='internship_availability':
+        if not isinstance(v,dict): raise ValueError('实习时间须为对象')
+        for month in ('start_month','end_month'):
+            if v.get(month): date.fromisoformat(v[month]+'-01')
+        if v.get('days_per_week') is not None and (type(v['days_per_week']) is not int or not 1<=v['days_per_week']<=7): raise ValueError('每周实习天数须在1-7之间')
+    elif v is not None:
+        if not isinstance(v,str): raise ValueError('偏好应为字符串或null')
+        if k.endswith('_month'): date.fromisoformat(v+'-01')
 
 
 def apply_proposal(pending, root=ROOT):
@@ -163,6 +167,39 @@ def apply_proposal(pending, root=ROOT):
     profile['open_questions']=changes.get('questions',[])
     write_json(root/'history'/f'{digest(old)[:16]}.json',old)
     write_json(root/'profile_store.json',profile)  # 唯一权威文件，原子替换。
+    return profile
+
+
+def update_manually(facts, preferences, base_hash, root=ROOT):
+    """手动编辑（网页）：整体替换事实与偏好；保存前备份旧档案，档案在编辑期间被其他操作改过时拒绝。"""
+    profile=initialize(root)
+    if digest(profile)!=base_hash: raise ValueError('档案在打开编辑后已变化，请刷新后重新编辑，避免覆盖新更新')
+    if not isinstance(facts,list) or not isinstance(preferences,dict): raise ValueError('档案格式错误')
+    # 只编辑约定字段；早期档案里的其他记录字段（来源、更新日期等）原样保留。
+    preferences={**{k:v for k,v in profile['preferences'].items() if k not in FIELDS},
+                 **{k:v for k,v in preferences.items() if k in FIELDS}}
+    for k,v in preferences.items():
+        if k in FIELDS and v!=profile['preferences'].get(k): check_preference(k,v)  # 未改动的旧值不重新校验
+    a=preferences.get('internship_availability') or {}
+    if a.get('start_month') and a.get('end_month') and a['start_month']>a['end_month']: raise ValueError('实习开始月份晚于结束月份')
+    known={f['id']:f for f in profile['facts']}; kept=[]
+    for f in facts:
+        text=(f.get('text') or '').strip() if isinstance(f,dict) else ''
+        if not text: raise ValueError('事实不能为空')
+        if f.get('valid_until'): date.fromisoformat(f['valid_until'])
+        old=known.get(f.get('id'))
+        if old is None:
+            kept.append({'id':'F'+digest(['manual',text])[:12],'text':text,'confirmed':True,'source':'手动编辑',
+                         'evidence':text,'valid_until':f.get('valid_until') or None})
+        elif old['text']==text and old.get('valid_until')==(f.get('valid_until') or None):
+            kept.append(old)
+        else:
+            kept.append(dict(old,text=text,source='手动编辑',evidence=text,valid_until=f.get('valid_until') or None,confirmed=True))
+    if len({f['id'] for f in kept})!=len(kept): raise ValueError('有重复的事实')
+    old=deepcopy(profile)
+    profile.update(facts=kept,preferences=preferences,version=old.get('version',1)+1,updated_at=str(today()))
+    write_json(root/'history'/f'{digest(old)[:16]}.json',old)
+    write_json(root/'profile_store.json',profile)
     return profile
 
 

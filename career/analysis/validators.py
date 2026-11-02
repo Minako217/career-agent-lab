@@ -1,6 +1,13 @@
 """四角色输出校验：先解析 JSON 与字段类型，再做原文依据与跨角色一致性检查；不调用模型。"""
 
 import json
+import re
+import unicodedata
+
+from career.core.textnorm import squash
+
+DATE = re.compile(r'\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日(?:\s*\d{1,2}:\d{2}(?::\d{2})?)?'
+                  r'|\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?:[ T]\d{1,2}:\d{2}(?::\d{2})?)?')
 
 
 # ── scout ──
@@ -29,9 +36,24 @@ def validate_scout_evidence(result, jd_text):
     if (deadline is None) != (evidence is None):
         raise ValueError("截止时间与依据必须同时提供或同时为 None")
     if deadline is not None:
-        if evidence not in jd_text or deadline not in evidence:
-            raise ValueError("截止时间必须有包含该时间的 JD 原文依据")
+        # 多批次时依据跨多行：逐行核对出自原文（忽略空白差异），日期逐个核对出自依据，不要求整段逐字一致。
+        source = squash(jd_text)
+        missing = [line for line in re.split(r'[\n；;]', evidence) if squash(line) and squash(line) not in source]
+        if missing:
+            raise ValueError(f"截止时间依据不在 JD 原文中：{missing[0][:80]}")
+        dates = deadline_dates(deadline)
+        if dates:
+            absent = [d for d in dates if d not in squash(evidence)]
+            if absent:
+                raise ValueError(f"截止时间 {absent[0]} 不在所给原文依据中")
+        elif squash(deadline) not in squash(evidence):
+            raise ValueError(f"截止时间必须有包含该时间的 JD 原文依据：{deadline[:80]}")
     return result
+
+
+def deadline_dates(text):
+    """截止时间中的具体日期（去空白后的原文写法）；多批次时每个日期都要有原文依据。"""
+    return list(dict.fromkeys(squash(m) for m in DATE.findall(unicodedata.normalize('NFKC', text or ''))))
 
 
 # ── research ──
@@ -99,7 +121,12 @@ def validate_writer_content(result, context):
         required.append("暂无待核实问题")
     deadline = context["results"]["scout"]["deadline"]
     if deadline is not None:
-        required.append(deadline)
+        # 多批次日期按日期逐个检查是否保留（允许 writer 重新排版），没有具体日期时检查整段文字。
+        dates = deadline_dates(deadline)
+        lost = [d for d in dates if d not in squash(result["draft"])] if dates else \
+            ([deadline] if squash(deadline) not in squash(result["draft"]) else [])
+        if lost:
+            raise ValueError(f"writer 草稿遗漏截止时间：{lost[0][:80]}")
     if "虚构教学样例" in context["jd_text"]:
         required.append("虚构教学样例")
     elif "虚构教学样例" in result["draft"]:

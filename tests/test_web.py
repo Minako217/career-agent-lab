@@ -1,0 +1,332 @@
+import argparse
+import http.client
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+from career.core import profile_manager as pm
+from career.es import applications as apps
+from career.web import server, services as svc
+from career.web.tasks import TaskManager, install_console
+
+JOB_URL = 'https://gaishishukatsu.com/recruiting_info/view/1'
+
+
+def wait(task, *states, timeout=3):
+    end = time.time() + timeout
+    while task.status not in states and time.time() < end:
+        time.sleep(0.02)
+    return task.view()
+
+
+class TaskBridgeTests(unittest.TestCase):
+    def setUp(self):
+        install_console()
+        self.tasks = TaskManager()
+
+    def test_print_and_input_go_to_the_task(self):
+        def command(prompt=input):  # 默认参数在定义时绑定 input，仍应转发
+            print('开始')
+            print('回答：' + prompt('确认填写到当前页面？[y/N] '))
+            return 0
+        task = self.tasks.start('t', '测试', command)
+        view = wait(task, 'waiting')
+        self.assertEqual(view['question'], '确认填写到当前页面？[y/N] ')
+        self.assertEqual(view['choices'], [('是', 'y'), ('否', 'n')])
+        task.answer('y')
+        view = wait(task, 'done')
+        self.assertEqual(view['lines'], ['开始', '确认填写到当前页面？[y/N] y', '回答：y'])
+        self.assertEqual(view['exit_code'], 0)
+
+    def test_capture_prompt_gets_buttons_and_cancel_ends_loop(self):
+        def loop():
+            try:
+                input('[第 1 页] > ')
+            except EOFError:
+                print('结束')
+                return 0
+        task = self.tasks.start('t', '采集', loop)
+        self.assertEqual([v for _, v in wait(task, 'waiting')['choices']], ['', 'n', 'q'])
+        task.cancel()
+        self.assertIn('结束', wait(task, 'done', 'cancelled')['lines'])
+
+    def test_argparse_errors_are_captured_without_colour(self):
+        def command():
+            parser = argparse.ArgumentParser(prog='career')
+            parser.add_argument('url')
+            parser.parse_args([])
+        view = wait(self.tasks.start('t', '参数', command), 'failed')
+        self.assertEqual(view['exit_code'], 2)
+        self.assertTrue(any('required' in line or '必需' in line for line in view['lines']))
+        self.assertFalse(any('\x1b' in line for line in view['lines']))
+
+    def test_exclusive_tasks(self):
+        task = self.tasks.start('t', '浏览器', lambda: input('> '), exclusive='browser')
+        wait(task, 'waiting')
+        with self.assertRaisesRegex(ValueError, '仍在运行'):
+            self.tasks.start('t', '另一个浏览器', lambda: 0, exclusive='browser')
+        task.cancel()
+
+
+class BrowserTaskTests(unittest.TestCase):
+    """网页按钮驱动的采集：Playwright 在任务线程里运行，提问由网页回答。"""
+
+    def test_capture_loop_driven_by_answers(self):
+        from functools import partial
+        from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+        from career.es import es_browser as eb
+        from career.es.es_capture import on_capture_for
+
+        class Quiet(SimpleHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+        fixtures = Path(__file__).resolve().parent / 'fixtures/es_forms'
+        site = ThreadingHTTPServer(('127.0.0.1', 0), partial(Quiet, directory=str(fixtures)))
+        threading.Thread(target=site.serve_forever, daemon=True).start()
+        install_console()
+        with tempfile.TemporaryDirectory() as t:
+            def capture():
+                with eb.EsBrowser(Path(t) / 'profile', headless=True) as browser:
+                    browser.open(f'http://127.0.0.1:{site.server_address[1]}/es_full.html')
+                    return {'pages': len(eb.capture_loop(browser, on_capture=on_capture_for(7, Path(t) / 'snaps')))}
+            task = TaskManager().start('capture', '采集', capture)
+            try:
+                self.assertEqual(wait(task, 'waiting', timeout=30)['choices'][0], ('读取当前页', ''))
+                task.answer('')
+                time.sleep(0.1)
+                wait(task, 'waiting', timeout=30)
+                task.answer('q')
+                view = wait(task, 'done', 'failed', timeout=30)
+            finally:
+                task.cancel()
+                site.shutdown()
+                site.server_close()
+            self.assertEqual(view['status'], 'done', view['lines'])
+            self.assertEqual(task.result, {'pages': 1})
+            self.assertTrue(any(line.startswith('已读取第 1 页') for line in view['lines']))
+            self.assertEqual(len(list((Path(t) / 'snaps/app7').glob('*_p1.json'))), 1)
+
+
+class ServerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.httpd = server.make_server(18765)
+        cls.port = cls.httpd.server_address[1]
+        threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+
+    def request(self, method, path, body=None, headers=None):
+        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
+        conn.request(method, path, json.dumps(body) if body is not None else None,
+                     {'Host': f'127.0.0.1:{self.port}', **(headers or {})})
+        res = conn.getresponse()
+        data = res.read()
+        conn.close()
+        return res.status, data
+
+    def test_page_and_settings(self):
+        status, body = self.request('GET', '/')
+        self.assertEqual(status, 200)
+        self.assertIn('求职助手'.encode(), body)
+        self.assertEqual(json.loads(self.request('GET', '/api/settings')[1]), {'provider': 'codex'})
+
+    def test_writes_need_custom_header_and_local_host(self):
+        self.assertEqual(self.request('POST', '/api/settings', {'provider': 'api'})[0], 403)
+        self.assertEqual(self.request('GET', '/api/settings', headers={'Host': 'evil.example'})[0], 403)
+        status, body = self.request('POST', '/api/settings', {'provider': 'gpt'}, {'X-Career': '1'})
+        self.assertEqual((status, json.loads(body)['error']), (400, '模型后端须为 codex 或 api'))
+
+    def test_model_actions_require_consent(self):
+        status, body = self.request('POST', '/api/recommend', {}, {'X-Career': '1'})
+        self.assertEqual(status, 400)
+        self.assertIn('同意', json.loads(body)['error'])
+
+
+class ProfileEditTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        pm.write_json(self.root / 'profile_store.json', {
+            'version': 3, 'updated_at': '2026-10-01', 'sources': [],
+            'facts': [{'id': 'F1', 'text': 'Python を学習', 'confirmed': True, 'source': 'resume.pdf'},
+                      {'id': 'F2', 'text': '古い事実', 'confirmed': True, 'source': 'resume.pdf'}],
+            'preferences': {'primary_roles': ['エンジニア'], 'source': '旧档案'}})
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_edit_add_remove_and_keep_legacy_fields(self):
+        profile = pm.load_profile(self.root)
+        facts = [{'id': 'F1', 'text': 'Python と SQL を学習'}, {'id': None, 'text': '東京で働きたい'}]
+        updated = pm.update_manually(facts, {'primary_roles': ['データ'], 'full_time_experience': False},
+                                     pm.digest(profile), self.root)
+        self.assertEqual(updated['version'], 4)
+        self.assertEqual([f['text'] for f in updated['facts']], ['Python と SQL を学習', '東京で働きたい'])
+        self.assertEqual(updated['facts'][0]['id'], 'F1')
+        self.assertEqual(updated['preferences']['source'], '旧档案')
+        self.assertEqual(len(list((self.root / 'history').glob('*.json'))), 1)
+
+    def test_rejects_stale_hash_and_bad_values(self):
+        with self.assertRaisesRegex(ValueError, '已变化'):
+            pm.update_manually([], {}, 'old', self.root)
+        digest = pm.digest(pm.load_profile(self.root))
+        with self.assertRaisesRegex(ValueError, '布尔'):
+            pm.update_manually([], {'full_time_experience': 'yes'}, digest, self.root)
+
+
+class ReviewTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Path(self.tmp.name) / 'jobs.sqlite3'
+        with sqlite3.connect(self.db) as conn:
+            conn.execute('CREATE TABLE jobs (url TEXT, title TEXT, company TEXT)')
+            conn.execute('INSERT INTO jobs VALUES (?,?,?)', (JOB_URL, 'AI開発', 'フィクスチャ'))
+        conn.close()
+        self.id = apps.resolve(JOB_URL, self.db)['id']
+        questions = [{'question_id': 'p1-f1', 'text': '志望動機', 'max_length': 20, 'unit': 'characters', 'locator': {'css': '#a'}},
+                     {'question_id': 'p1-f2', 'text': '自己PR', 'max_length': 100, 'unit': 'characters', 'locator': {'css': '#b'}}]
+        answers = [{'question_id': 'p1-f1', 'answer': '志望理由です。', 'issues': [], 'length': 7},
+                   {'question_id': 'p1-f2', 'answer': '強みです。', 'issues': [], 'length': 5}]
+        apps.add_version(self.id, 'llm', questions, answers, path=self.db)
+        self.patch = patch.object(svc, 'DEFAULT_DB', self.db)
+        self.patch.start()
+
+    def tearDown(self):
+        self.patch.stop()
+        self.tmp.cleanup()
+
+    def test_unchanged_answers_keep_version(self):
+        self.assertEqual(svc.save_edits(self.id, 1, {'p1-f1': '志望理由です。'}), 1)
+
+    def test_edits_become_user_version_with_length_checks(self):
+        version = svc.save_edits(self.id, 1, {'p1-f1': 'あ' * 25, 'p1-f2': ''})
+        saved = apps.get_version(self.id, version, self.db)
+        self.assertEqual((version, saved['source']), (2, 'user_upload'))
+        self.assertEqual([a['question_id'] for a in saved['answers']], ['p1-f1'])  # 空回答 = 不自动填写
+        self.assertIn('超过长度上限', saved['answers'][0]['issues'])
+        with self.assertRaisesRegex(ValueError, '超过长度上限'):
+            svc.approve(self.id, 2, {})
+
+    def test_stale_base_version_is_refused(self):
+        svc.save_edits(self.id, 1, {'p1-f1': '新しい志望理由'})
+        with self.assertRaisesRegex(ValueError, '刷新'):
+            svc.save_edits(self.id, 1, {'p1-f1': '別の内容'})
+
+    def test_approve_then_approve_again_is_harmless(self):
+        self.assertEqual(svc.approve(self.id, 1, {}), 1)
+        self.assertEqual(svc.approve(self.id, 1, {}), 1)
+        self.assertEqual(apps.get_application(self.id, self.db)['status'], 'approved')
+
+    def test_detail_view(self):
+        with patch.object(svc, 'SNAPSHOT_ROOT', Path(self.tmp.name) / 'snaps'):
+            detail = svc.application_detail(self.id)
+        self.assertEqual(detail['review']['version'], 1)
+        self.assertEqual(detail['steps'][4]['key'], 'draft')
+        self.assertTrue(detail['steps'][4]['done'])
+
+
+
+class CategoryTests(unittest.TestCase):
+    def test_raw_values_map_to_key_categories(self):
+        from career.jobs import categories as c
+        self.assertTrue(c.matches('选考性质', '实习', '实习；本选考（可能邀请）'))
+        self.assertTrue(c.matches('选考性质', '说明会', '工作介绍会；研讨会；座谈会'))
+        self.assertTrue(c.matches('location', '东京', '日本全国（以首都圈／关西为中心）'))
+        self.assertTrue(c.matches('location', '大阪·关西', '活动／日程地点：京都'))
+        self.assertFalse(c.matches('location', '大阪·关西', '日本·東京都港区'))  # 東京都 里的「京都」不算
+        self.assertEqual(c.expand('location', ['名古屋', '自定义']), ['名古屋', '愛知', '爱知', '自定义'])
+
+    def test_selected_categories_become_repeated_filters(self):
+        argv = svc.recommend_argv({'consent': True, 'selection': ['本选考'], 'location': ['福冈', '海外']})
+        self.assertEqual(argv[argv.index('--selection') + 1], '本选考')
+        locations = [argv[i + 1] for i, a in enumerate(argv) if a == '--location']
+        self.assertIn('北九州', locations)
+        self.assertIn('海外', locations)
+
+
+class SubmissionTests(unittest.TestCase):
+    def setUp(self):
+        from career.jobs import submissions
+        self.sub = submissions
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Path(self.tmp.name) / 'jobs.sqlite3'
+        with sqlite3.connect(self.db) as conn:
+            conn.execute('CREATE TABLE jobs (url TEXT, title TEXT, company TEXT)')
+            conn.execute('INSERT INTO jobs VALUES (?,?,?)', (JOB_URL, 'AI開発', 'フィクスチャ'))
+        conn.close()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_record_fills_job_from_database_and_updates_same_job(self):
+        first = self.sub.record('es_pending', submit_status='in_progress', url=JOB_URL + '/', submitted_on='2026-11-01', path=self.db)
+        self.assertEqual((first['company'], first['title'], first['job_url']), ('フィクスチャ', 'AI開発', JOB_URL))
+        self.assertEqual((first['submit_status'], first['mail_status']), ('in_progress', 'none'))
+        again = self.sub.record('es_done', mail_status='waiting', url=JOB_URL, submitted_on='2026-11-02', path=self.db)
+        self.assertEqual(again['id'], first['id'])
+        items = self.sub.list_submissions(self.db)
+        self.assertEqual([(i['submitted_on'], i['submit_status'], i['mail_status'], i['es_status']) for i in items],
+                         [('2026-11-02', 'done', 'waiting', 'es_done')])
+
+    def test_manual_entries_edit_and_delete(self):
+        a = self.sub.record('no_es', company='A社', title='説明会', submitted_on='2026-10-30', path=self.db)
+        b = self.sub.record('es_done', company='B社', path=self.db)  # 默认今天
+        self.assertEqual([i['company'] for i in self.sub.list_submissions(self.db)], ['B社', 'A社'])
+        edited = self.sub.update(a['id'], {'mail_status': 'waiting', 'submitted_on': '2026-10-31'}, self.db)
+        self.assertEqual((edited['mail_status'], edited['es_status'], edited['submitted_on']), ('waiting', 'no_es', '2026-10-31'))
+        self.sub.delete(b['id'], self.db)
+        self.assertEqual([i['company'] for i in self.sub.list_submissions(self.db)], ['A社'])
+
+    def test_rejects_bad_input(self):
+        with self.assertRaisesRegex(ValueError, 'ES须为'):
+            self.sub.record('maybe', company='A社', path=self.db)
+        with self.assertRaisesRegex(ValueError, '后续邮件须为'):
+            self.sub.record('no_es', mail_status='soon', company='A社', path=self.db)
+        with self.assertRaisesRegex(ValueError, '日期'):
+            self.sub.record('no_es', company='A社', submitted_on='11/2', path=self.db)
+        with self.assertRaisesRegex(ValueError, '企业'):
+            self.sub.record('no_es', path=self.db)
+        with self.assertRaisesRegex(ValueError, '没有要修改'):
+            self.sub.update(1, {}, self.db)
+        with self.assertRaises(LookupError):
+            self.sub.delete(99, self.db)
+
+    def test_old_records_become_submitted_without_mail_wait(self):
+        from career.core.db_migrations import migrate
+        with sqlite3.connect(self.db) as conn:
+            migrate(conn, 'submissions', self.sub.MIGRATIONS[:1])
+            conn.execute("INSERT INTO submissions (company, submitted_on, es_status, created_at, updated_at) "
+                         "VALUES ('旧社', '2026-10-01', 'es_pending', 'x', 'x')")
+        conn.close()
+        old = self.sub.list_submissions(self.db)[0]
+        self.assertEqual((old['submit_status'], old['mail_status'], old['es_status']), ('done', 'none', 'es_pending'))
+
+
+class MailSettingsTests(unittest.TestCase):
+    def test_defaults_save_and_validation(self):
+        with tempfile.TemporaryDirectory() as t:
+            path = Path(t) / 'private/mail.json'
+            self.assertEqual(svc.mail_settings(path)['provider'], 'gmail')
+            saved = svc.save_mail_settings({'provider': 'gmail', 'address': ' me@example.com ', 'search_url': 'x'}, path)
+            self.assertEqual(saved, {'provider': 'gmail', 'address': 'me@example.com', 'search_url': ''})
+            self.assertEqual(svc.mail_settings(path), saved)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            with self.assertRaisesRegex(ValueError, '格式'):
+                svc.save_mail_settings({'address': 'not-an-email'}, path)
+            with self.assertRaisesRegex(ValueError, '{q}'):
+                svc.save_mail_settings({'provider': 'custom', 'search_url': 'https://mail.example.com/search'}, path)
+            custom = svc.save_mail_settings({'provider': 'custom', 'search_url': 'https://mail.example.com/?q={q}'}, path)
+            self.assertEqual(custom['search_url'], 'https://mail.example.com/?q={q}')
+
+
+if __name__ == '__main__':
+    unittest.main()

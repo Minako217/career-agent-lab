@@ -5,6 +5,7 @@ from datetime import datetime
 import hashlib
 import json
 import re
+import shutil
 from pathlib import Path
 import sqlite3
 import unicodedata
@@ -82,6 +83,26 @@ def initialize(db):
     db.execute('CREATE INDEX IF NOT EXISTS versions_imported ON job_versions(imported_at)')
 
 
+def order_key(record):
+    """网页采集时间用于新旧内容比较，不冒充入库时间。仅重新导出不影响排序。"""
+    imported = instant(record.get('imported_at'))
+    return (instant(record.get('fetched_at')) or imported or '') + '|' + (imported or '')
+
+
+def extracted(record):
+    record = dict(record)
+    return bool(record.get('full_jd')) and record.get('status')!='无法提取岗位信息'
+
+
+def master_values(record, source_path):
+    values = {k:record.get(k) for k in COLUMNS if k!='id'}
+    values['url'] = canonical_url(record.get('url'))
+    # 总库不在批次目录下，JD 路径须解析为来源文件的绝对路径。
+    if values.get('markdown_path'):
+        values['markdown_path'] = str((Path(source_path).parent/values['markdown_path']).resolve())
+    return values
+
+
 def sync_database(source_path, master_path=DEFAULT_DB):
     """整批原子写入。相同路径和内容再次导入不重复；旧快照不覆盖新正文。"""
     source_path, master_path = Path(source_path).resolve(), Path(master_path).resolve()
@@ -110,13 +131,8 @@ def sync_database(source_path, master_path=DEFAULT_DB):
                 url = canonical_url(record.get('url'))
                 old = db.execute('SELECT * FROM jobs WHERE url=?',(url,)).fetchone()
                 imported = instant(record.get('imported_at'))
-                # 网页采集时间用于新旧内容比较，不冒充入库时间。仅重新导出不影响排序。
-                source_order = (instant(record.get('fetched_at')) or imported or '') + '|' + (imported or '')
-                values = {k:record.get(k) for k in COLUMNS if k!='id'}
-                values['url'] = url
-                # 总库不在批次目录下，JD 路径须解析为来源文件的绝对路径。
-                if values.get('markdown_path'):
-                    values['markdown_path'] = str((source_path.parent/values['markdown_path']).resolve())
+                source_order = order_key(record)
+                values = master_values(record,source_path)
                 if old is None:
                     columns = list(values)+META
                     payload = list(values.values())+[imported,imported,timestamp,timestamp,record.get('status'),str(source_path),str(record.get('id')),source_order,source_order]
@@ -124,8 +140,8 @@ def sync_database(source_path, master_path=DEFAULT_DB):
                     stats['added'] += 1
                 else:
                     job_id = old['id']
-                    new_ok = bool(record.get('full_jd')) and record.get('status')!='无法提取岗位信息'
-                    old_ok = bool(old['full_jd']) and old['status']!='无法提取岗位信息'
+                    new_ok = extracted(record)
+                    old_ok = extracted(old)
                     replace = (new_ok and not old_ok) or (source_order>=old['source_order'] and (new_ok or not old_ok))
                     changes = {}
                     known = [x for x in [old['first_imported_at'],old['last_imported_at'],imported] if x]
@@ -142,6 +158,80 @@ def sync_database(source_path, master_path=DEFAULT_DB):
                         db.execute('UPDATE jobs SET '+','.join('"'+k+'"=?' for k in changes)+' WHERE id=?',list(changes.values())+[job_id])
                 db.execute('INSERT INTO job_versions(job_id,run_id,recorded_at,imported_at,payload_json,evidence_json,kind) VALUES (?,?,?,?,?,?,?)',
                            (job_id,run_id,timestamp,record.get('imported_at'),json.dumps(record,ensure_ascii=False),evidence.get(record.get('id')),'collection'))
+    return stats
+
+
+def _rebuild_job(db, job):
+    """按剩余批次的快照重算岗位：沿用 sync_database 的取舍（能提取正文的优先，同等时取较新的）。"""
+    rows = db.execute('SELECT v.payload_json, r.source_path FROM job_versions v JOIN collection_runs r ON r.id=v.run_id '
+                      'WHERE v.job_id=? AND v.kind=\'collection\'',(job['id'],)).fetchall()
+    snapshots = [(json.loads(payload),source) for payload,source in rows]
+    if not snapshots: return False
+    record,source = max(snapshots,key=lambda x:(extracted(x[0]),order_key(x[0])))
+    latest = max(snapshots,key=lambda x:order_key(x[0]))[0]
+    known = [i for i in (instant(r.get('imported_at')) for r,_ in snapshots) if i]
+    changes = dict(master_values(record,source),first_imported_at=min(known,default=None),last_imported_at=max(known,default=None),
+                   updated_at=now(),source_database=source,source_record_id=str(record.get('id')),source_order=order_key(record),
+                   last_attempt_status=latest.get('status'),last_attempt_order=order_key(latest))
+    del changes['url']
+    db.execute('UPDATE jobs SET '+','.join('"'+k+'"=?' for k in changes)+' WHERE id=?',list(changes.values())+[job['id']])
+    return True
+
+
+def delete_runs(run_ids, master_path=DEFAULT_DB, collection_root=ROOT/'outputs/job-collection'):
+    """删除采集批次，并把批次中的岗位（含其他批次里的同一岗位快照）一并从总库删除。
+    已建 ES 申请的岗位保留，ES 起草仍要用到 JD；其内容若来自被删批次，改用剩余批次中的快照。
+    collection_root 下不再被引用的批次目录一并删除。"""
+    path = Path(master_path).resolve()
+    if not path.exists(): raise ValueError('总库不存在')
+    if not run_ids: raise ValueError('请选择要删除的采集批次')
+    stats = dict(runs=0,jobs_deleted=0,jobs_rebuilt=0,jobs_kept=0,folders_deleted=0)
+    with closing(sqlite3.connect(path,timeout=30)) as db:
+        db.row_factory = sqlite3.Row
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            runs = [dict(r) for r in db.execute('SELECT id,source_path FROM collection_runs WHERE id IN (%s)'%','.join('?'*len(run_ids)),list(run_ids))]
+            missing = set(run_ids)-{r['id'] for r in runs}
+            if missing: raise LookupError('没有采集批次：'+'、'.join(map(str,sorted(missing))))
+            ids = [r['id'] for r in runs]; marks = ','.join('?'*len(ids))
+            sources = {r['source_path'] for r in runs}
+            affected = [r[0] for r in db.execute(f'SELECT DISTINCT job_id FROM job_versions WHERE run_id IN ({marks})',ids)]
+            db.execute(f'DELETE FROM job_versions WHERE run_id IN ({marks})',ids)
+            db.execute(f'DELETE FROM collection_runs WHERE id IN ({marks})',ids)
+            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            keep = {r[0] for r in db.execute('SELECT job_url FROM applications')} if 'applications' in tables else set()
+            for job_id in affected:
+                job = dict(db.execute('SELECT id,url,source_database FROM jobs WHERE id=?',(job_id,)).fetchone())
+                if job['url'] in keep:
+                    stats['jobs_kept'] += 1
+                    if job['source_database'] in sources and _rebuild_job(db,job): stats['jobs_rebuilt'] += 1
+                    continue
+                db.execute('DELETE FROM job_versions WHERE job_id=?',(job_id,))
+                db.execute('DELETE FROM jobs WHERE id=?',(job_id,))
+                stats['jobs_deleted'] += 1
+            still_used = {r[0] for r in db.execute('SELECT source_path FROM collection_runs')}
+            stats['runs'] = len(ids)
+    root = Path(collection_root).resolve()
+    for source in sources-still_used:
+        folder = Path(source).parent.resolve()
+        if folder.parent==root and folder.is_dir():
+            shutil.rmtree(folder); stats['folders_deleted'] += 1
+    return stats
+
+
+def delete_all_runs(master_path=DEFAULT_DB, collection_root=ROOT/'outputs/job-collection'):
+    """删除全部采集批次；collection_root 下未入总库的目录（如失败的批次）也一并删除。"""
+    path = Path(master_path).resolve()
+    ids = []
+    if path.exists():
+        with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='collection_runs'").fetchone():
+                ids = [r[0] for r in db.execute('SELECT id FROM collection_runs')]
+    stats = delete_runs(ids,path,collection_root) if ids else dict(runs=0,jobs_deleted=0,jobs_rebuilt=0,jobs_kept=0,folders_deleted=0)
+    root = Path(collection_root)
+    for folder in (root.iterdir() if root.is_dir() else []):
+        if folder.is_dir():
+            shutil.rmtree(folder); stats['folders_deleted'] += 1
     return stats
 
 

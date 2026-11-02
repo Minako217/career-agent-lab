@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>求职助手</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="#/collect">求职助手</a>
+  <nav class="tabs" id="tabs">
+    <a href="#/collect" data-tab="collect">岗位提取</a>
+    <a href="#/match" data-tab="match">岗位匹配</a>
+    <a href="#/job" data-tab="job">岗位详情</a>
+    <a href="#/es" data-tab="es">ES</a>
+    <a href="#/records" data-tab="records">求职记录</a>
+    <a href="#/schedule" data-tab="schedule">日程安排</a>
+    <a href="#/profile" data-tab="profile">个人信息</a>
+  </nav>
+  <div class="top-actions">
+    <button class="ghost" id="tasks-button" title="后台任务">任务 <span id="task-badge" class="badge" hidden></span></button>
+    <label class="provider">模型
+      <select id="provider">
+        <option value="codex">Codex（默认）</option>
+        <option value="api">OpenAI API（计费）</option>
+      </select>
+    </label>
+  </div>
+</header>
+<main id="view" class="view"></main>
+<aside id="console" class="console" hidden>
+  <div class="console-head">
+    <div><strong id="console-title"></strong> <span id="console-status" class="pill"></span></div>
+    <div class="console-tools">
+      <button class="ghost small" id="console-cancel">取消</button>
+      <button class="ghost small" id="console-close" aria-label="关闭">✕</button>
+    </div>
+  </div>
+  <pre id="console-log" class="console-log"></pre>
+  <form id="console-ask" class="console-ask" hidden>
+    <div id="console-question" class="question"></div>
+    <div id="console-choices" class="choices"></div>
+    <div class="row">
+      <input id="console-input" autocomplete="off" placeholder="输入回答（编号、链接或 y/n）">
+      <button type="submit">发送</button>
+    </div>
+  </form>
+</aside>
+<dialog id="submit-dialog" class="dialog">
+  <form method="dialog" id="submit-form">
+    <h2>投递完成</h2>
+    <div class="muted" id="submit-job"></div>
+    <label class="field"><span>投递日期</span><input type="date" name="date" required></label>
+    <div id="submit-options"></div>
+    <div class="actions"><button type="submit" value="save">记录</button><button type="submit" value="cancel" class="ghost" formnovalidate>取消</button></div>
+  </form>
+</dialog>
+<div id="toast" class="toast" hidden></div>
+<script src="/app.js"></script>
+</body>
+</html>

@@ -69,8 +69,12 @@ def next_step(p, skip_analysis=False, force_es=False):
     return 'draft'
 
 
-def show(p, out=print):
-    app, done = p['app'], set()
+VERDICT_LABELS = {'required': '需要 ES', 'possible': '可能需要 ES', 'unknown': '无法判断', 'not_mentioned': '未提到 ES'}
+
+
+def step_marks(p):
+    """各步骤是否完成及简短说明：返回 [(步骤, 名称, 已完成, 说明)]。"""
+    done = set()
     if p['analysis']:
         done.add('analysis')
     if p['verdict']:
@@ -84,15 +88,17 @@ def show(p, out=print):
     # 批准 → 审核完成；已填写 → 再加填写；已提交 → 全部完成
     reached = {'approved': ['review'], 'filled': ['review', 'fill'], 'submitted': ['review', 'fill', 'submit']}
     done.update(reached.get(p['status'], []))
-    out(f"申请 ID {app['id']}：{app['company'] or ''}｜{app['title'] or ''}（状态 {p['status']}）")
-    detail = {'es_check': {'required': '需要 ES', 'possible': '可能需要 ES', 'unknown': '无法判断',
-                           'not_mentioned': '未提到 ES'}.get(p['verdict'], ''),
+    detail = {'es_check': VERDICT_LABELS.get(p['verdict'], ''),
               'es_url': p['es_url'] or '', 'snapshot': f"{len(p['snapshots'])} 页" if p['snapshots'] else '',
               'draft': f"当前版本 v{p['version']['version']}（{p['version']['source']}）" if p['version'] else ''}
-    for key, label in STEPS:
-        mark = '✓' if key in done else ' '
-        extra = f"  {detail[key]}" if detail.get(key) else ''
-        out(f"  [{mark}] {label}{extra}")
+    return [(key, label, key in done, detail.get(key, '')) for key, label in STEPS]
+
+
+def show(p, out=print):
+    app = p['app']
+    out(f"申请 ID {app['id']}：{app['company'] or ''}｜{app['title'] or ''}（状态 {p['status']}）")
+    for _, label, done, extra in step_marks(p):
+        out(f"  [{'✓' if done else ' '}] {label}{'  ' + extra if extra else ''}")
     if p['stale_snapshot']:
         out('  ⚠ 有比当前 ES 版本更新的页面快照')
 

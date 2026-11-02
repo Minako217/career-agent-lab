@@ -140,7 +140,7 @@ def run(url, output, limit=None, delay=1, config=None, snapshot=None, reviews=No
     return summary
 
 
-def main():
+def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('url',nargs='?',help='招聘列表 URL，也支持标准 JobPosting 详情页')
     parser.add_argument('--list-url',dest='list_url')
@@ -153,7 +153,7 @@ def main():
     parser.add_argument('--delay',type=float,default=1)
     parser.add_argument('--no-reviewed',action='store_true',help='禁用已通过审阅的字段记录')
     parser.add_argument('--no-excel',action='store_true',help='仅生成数据库和 Markdown')
-    args=parser.parse_args()
+    args=parser.parse_args(argv)
     if args.export_only:
         export_excel(args.export_only)
         summary_file=args.export_only/'summary.json'
@@ -168,18 +168,34 @@ def main():
     if url and (urlparse(url).scheme not in ('http','https') or not urlparse(url).hostname): parser.error('URL 必须为完整的 http:// 或 https:// 页面地址')
     if args.limit is not None and args.limit<=0 or args.delay<0: parser.error('limit 必须为正数，delay 不能为负数')
     config=json.loads(args.config.read_text()) if args.config else {}
-    review_path=ROOT/'data/reviewed.json'
-    reviews=json.loads(review_path.read_text()) if review_path.exists() and not args.no_reviewed else {}
-    output=args.output_root/datetime.now(ZoneInfo('Asia/Tokyo')).strftime('%Y%m%d_%H%M%S_%f')
     try:
-        summary=run(url,output,args.limit,args.delay,config,args.snapshot_dir,reviews,not args.no_excel,args.master_db)
+        output,summary=collect(url,args.output_root,args.limit,args.delay,config,args.snapshot_dir,
+                               not args.no_reviewed,not args.no_excel,args.master_db)
+    except CollectError:
+        raise SystemExit(1)
+    if summary['failed']: raise SystemExit(2)
+
+
+class CollectError(RuntimeError):
+    def __init__(self, error, output):
+        super().__init__(str(error)); self.output=output
+
+
+def collect(url, output_root=ROOT/'outputs/job-collection', limit=None, delay=1, config=None, snapshot=None,
+            use_reviews=True, excel=True, master_db=DEFAULT_DB):
+    """新建本轮输出目录并采集；返回 (输出目录, summary)。失败时写 error.txt 并抛出 CollectError。"""
+    review_path=ROOT/'data/reviewed.json'
+    reviews=json.loads(review_path.read_text()) if review_path.exists() and use_reviews else {}
+    output=Path(output_root)/datetime.now(ZoneInfo('Asia/Tokyo')).strftime('%Y%m%d_%H%M%S_%f')
+    try:
+        summary=run(url,output,limit,delay,config or {},snapshot,reviews,excel,master_db)
     except Exception as error:
         output.mkdir(parents=True,exist_ok=True)
         (output/'error.txt').write_text(str(error),encoding='utf-8')
         print(f'运行未完整完成：{error}\n已保存的结果：{output}')
-        raise SystemExit(1)
+        raise CollectError(error,output) from error
     print(json.dumps(summary,ensure_ascii=False)+'\n输出目录：'+str(output))
-    if summary['failed']: raise SystemExit(2)
+    return output,summary
 
 
 if __name__=='__main__': main()

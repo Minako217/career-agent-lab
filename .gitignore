@@ -14,3 +14,6 @@ previews/*/jobs_preview.sqlite3
 
 # 本地邮件（含个人信息与登录凭据）不入版本库
 *.eml
+
+# 本地编辑器/预览配置
+.claude/

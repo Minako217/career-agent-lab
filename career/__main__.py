@@ -4,7 +4,9 @@ from importlib import import_module
 import sys
 
 COMMANDS = {
+    'web': ('career.web.server', '打开本地网页（以下全部功能的图形界面）'),
     'apply': ('career.apply', '一条命令走完一个岗位：分析 → ES 判断/入口 → 采集 → 起草 → 审核 → 填写 → 提交'),
+    'daily': ('career.daily', '每日自动：采集岗位列表，并在本次岗位中推荐（可设为每天 07:00 运行）'),
     'collect': ('career.jobs.run_jobs', '采集外资就活岗位列表并写入总库'),
     'browse': ('career.jobs.browse_jobs', '浏览、筛选岗位总库'),
     'db': ('career.jobs.job_database', '岗位总库维护'),
