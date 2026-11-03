@@ -227,6 +227,7 @@ button.ghost.danger:hover { border-color: var(--bad); }
 .ev.k-talk { background: var(--ok-soft); color: var(--ok); }
 .ev.k-interview { background: var(--bad-soft); color: var(--bad); }
 .ev.k-deadline { background: var(--warn-soft); color: var(--warn); }
+.ev.k-start { background: var(--panel); color: var(--accent); border: 1px solid var(--accent); }
 .ev.k-other { background: var(--bg); color: var(--muted); border: 1px solid var(--line); }
 .agenda { list-style: none; padding: 0; margin: 0; }
 .agenda li { border-bottom: 1px solid var(--line); }
@@ -249,3 +250,6 @@ button.ghost.danger:hover { border-color: var(--bad); }
   .cal-day .ev .t { display: none; }
   .day-event { grid-template-columns: 1fr; gap: 4px; }
 }
+.dialog .options label.disabled { opacity: .55; cursor: default; }
+.dialog .options input[type=checkbox] { width: auto; flex: none; margin: 0; }
+#dates-dialog .options { grid-template-columns: 1fr; }

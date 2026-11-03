@@ -241,6 +241,18 @@ def job_detail(url):
     return {'job': fields, 'application': app, 'analysis': analysis, 'relevance': relevance}
 
 
+def job_dates(url):
+    """岗位的报名开始 / 截止日期候选，标出已加入日程和已过的。"""
+    from career.jobs import schedule
+    jobs = find_jobs(url, default_databases())
+    if len(jobs) != 1:
+        raise ValueError('没有唯一匹配的岗位')
+    job = jobs[0]
+    job_url = canonical_url(job['url'])
+    return {'url': job_url, 'company': schedule.short_company(job.get('company')), 'title': job.get('title'),
+            'candidates': schedule.job_date_candidates(job, schedule.for_job(job_url, DEFAULT_DB))}
+
+
 def relevance(url):
     """单个岗位与本人现状的相关性：与岗位匹配相同的评估（规则检查 + 模型评分），保存最近一次结果。"""
     from career.jobs.recommend_jobs import WEIGHTS, evaluate, prefilter

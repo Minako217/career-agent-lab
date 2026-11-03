@@ -56,6 +56,15 @@
     <div class="actions"><button type="submit" value="save">记录</button><button type="submit" value="cancel" class="ghost" formnovalidate>取消</button></div>
   </form>
 </dialog>
+<dialog id="dates-dialog" class="dialog">
+  <form method="dialog" id="dates-form">
+    <h2>增加日程</h2>
+    <div class="muted" id="dates-job"></div>
+    <p class="muted small">选择要加入「日程安排」的报名开始 / 截止日期，可多选。日期来自外資就活的平台信息，投递前请再核对官网。</p>
+    <div id="dates-options"></div>
+    <div class="actions"><button type="submit" value="save" id="dates-save">添加</button><button type="submit" value="cancel" class="ghost" formnovalidate>取消</button></div>
+  </form>
+</dialog>
 <div id="toast" class="toast" hidden></div>
 <script src="/app.js"></script>
 </body>

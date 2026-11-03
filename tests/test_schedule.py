@@ -71,5 +71,39 @@ class ScheduleTests(unittest.TestCase):
             schedule.page_text('https://mail.google.com/mail/u/0/#inbox/abc')
 
 
+class JobDateTests(unittest.TestCase):
+    def test_candidates_from_platform_batches(self):
+        job = {'schedules': json.dumps([
+            {'name': '本選考', 'entryStart': None, 'entryEnd': '2026-11-30T23:59:59+09:00'},
+            {'name': '本選考', 'entryStart': '2026-12-01T00:00:00+09:00', 'entryEnd': '2026-12-31T23:59:59+09:00'},
+            {'name': 'インターン', 'entryStart': '0001-01-01T00:00:00Z', 'entryEnd': '2026-10-31T14:59:59Z'}])}
+        existing = [{'kind': '截止', 'event_date': '2026-11-30'}]
+        got = schedule.job_date_candidates(job, existing, today='2026-11-04')
+        self.assertEqual([(c['batch'], c['kind'], c['event_date'], c['start_time'], c['added'], c['past']) for c in got], [
+            ('本選考〔批次1〕', '截止', '2026-11-30', '23:59', True, False),
+            ('本選考〔批次2〕', '报名开始', '2026-12-01', None, False, False),  # 00:00 开始不写时间
+            ('本選考〔批次2〕', '截止', '2026-12-31', '23:59', False, False),
+            ('インターン', '截止', '2026-10-31', '23:59', False, True)])  # UTC 换算为日本时间；0001 年无效
+
+    def test_short_company(self):
+        self.assertEqual(schedule.short_company('レバレジーズ（エンジニア）'), 'レバレジーズ')
+        self.assertEqual(schedule.short_company('任天堂'), '任天堂')
+
+    def test_migration_keeps_events_and_allows_entry_start(self):
+        import sqlite3
+        from career.core.db_migrations import migrate
+        with tempfile.TemporaryDirectory() as t:
+            db = Path(t) / 'jobs.sqlite3'
+            with sqlite3.connect(db) as conn:
+                migrate(conn, 'schedule', schedule.MIGRATIONS[:1])
+                conn.execute("INSERT INTO schedule_events (event_date, company, kind, source, created_at, updated_at) "
+                             "VALUES ('2026-11-12', '旧社', '面试', '手动', 'x', 'x')")
+            conn.close()
+            schedule.add({'event_date': '2026-12-01', 'company': '新社', 'kind': '报名开始', 'job_url': 'https://x/1'}, db)
+            self.assertEqual([(e['company'], e['kind']) for e in schedule.between('2026-11-01', '2026-12-31', db)],
+                             [('旧社', '面试'), ('新社', '报名开始')])
+            self.assertEqual(len(schedule.for_job('https://x/1', db)), 1)
+
+
 if __name__ == '__main__':
     unittest.main()

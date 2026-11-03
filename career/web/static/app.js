@@ -365,7 +365,7 @@ function mailButton(company, size = '') {
 // ---------- 日程安排 ----------
 
 const WEEK = ['日', '一', '二', '三', '四', '五', '六'];
-const KIND_CLASS = { 说明会: 'k-info', 面谈: 'k-talk', 面试: 'k-interview', 截止: 'k-deadline', 其他: 'k-other' };
+const KIND_CLASS = { 说明会: 'k-info', 面谈: 'k-talk', 面试: 'k-interview', 报名开始: 'k-start', 截止: 'k-deadline', 其他: 'k-other' };
 const pad = n => String(n).padStart(2, '0');
 const isoDay = d => `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
 const utcDay = iso => new Date(iso + 'T00:00:00Z');
@@ -511,6 +511,40 @@ function showCandidates({ candidates, dropped, source }, kinds) {
       render();
     });
   };
+}
+
+// 岗位详情 →「增加日程」：把平台上的报名开始 / 截止日期多选加入日程安排
+async function openDatesDialog(jobUrl) {
+  const d = await api('POST', '/api/job/dates', { url: jobUrl });
+  const dialog = $('#dates-dialog'), form = $('#dates-form');
+  $('#dates-job').textContent = [d.company, d.title].filter(Boolean).join('｜');
+  const groups = {};
+  d.candidates.forEach((c, i) => (groups[c.batch] ||= []).push([c, i]));
+  $('#dates-options').innerHTML = d.candidates.length ? Object.entries(groups).map(([batch, items]) => `
+    <fieldset><legend>${esc(batch)}</legend><div class="options">${items.map(([c, i]) => `
+      <label class="${c.added ? 'disabled' : ''}"><input type="checkbox" name="pick" value="${i}" ${c.added ? 'disabled' : ''}>
+        <span><span class="ev ${KIND_CLASS[c.kind]}">${esc(c.kind)}</span> ${esc(dayLabel(c.event_date))}${c.start_time ? ' ' + esc(c.start_time) : ''}
+        ${c.added ? '<span class="muted small">（已添加）</span>' : c.past ? '<span class="muted small">（已过）</span>' : ''}</span></label>`).join('')}
+    </div></fieldset>`).join('')
+    : '<div class="empty">平台上没有可用的报名日期。可以在「日程安排」里手动添加。</div>';
+  const save = $('#dates-save');
+  const count = () => { const n = $$('input[name=pick]:checked', form).length; save.textContent = n ? `添加 ${n} 项` : '添加'; save.disabled = !n; };
+  $$('input[name=pick]', form).forEach(box => { box.onchange = count; });
+  count();
+  form.onsubmit = ev => {
+    if (ev.submitter?.value !== 'save') return;
+    ev.preventDefault();
+    act(ev.submitter, async () => {
+      const picked = $$('input[name=pick]:checked', form).map(box => d.candidates[+box.value]);
+      for (const c of picked) {
+        await api('POST', '/api/schedule', { event_date: c.event_date, start_time: c.start_time, kind: c.kind, company: d.company,
+          note: c.batch, job_url: d.url, source: '岗位详情' });
+      }
+      dialog.close();
+      toast(`已加入日程安排：${picked.length} 项`);
+    });
+  };
+  dialog.showModal();
 }
 
 async function scheduleDay(day) {
@@ -834,7 +868,7 @@ pages.job = async (_, query) => {
   body.innerHTML = `
     <div class="card"><div class="card-head"><div><h2 style="margin:0">${esc(j.title)}</h2><div class="muted">${esc(j.company || '')}</div></div>
       <div class="actions">${d.application ? `<a href="#/es/${d.application.id}"><button class="ghost">ES（申请 ${d.application.id}：${esc(d.application.status)}）</button></a>`
-        : '<button id="to-es">为这个岗位准备 ES</button>'}<a href="${esc(j.url)}" target="_blank" rel="noopener"><button class="ghost">原网页 ↗</button></a>${mailButton(j.company)}${submitButton(j, '')}</div></div>
+        : '<button id="to-es">为这个岗位准备 ES</button>'}<a href="${esc(j.url)}" target="_blank" rel="noopener"><button class="ghost">原网页 ↗</button></a>${mailButton(j.company)}<button type="button" class="ghost" id="add-dates">增加日程</button>${submitButton(j, '')}</div></div>
       <div class="breakdown" style="margin-top:12px">${field('选考性质', j['选考性质'])}${field('职种', j['职种'])}${field('业界', j['业界'])}
         ${field('地点', j.location)}${field('报名开始', j.application_start)}${field('报名截止', j.application_deadline)}
         ${field('活动日程', [j.event_start, j.event_end].filter(Boolean).join(' ～ '))}${field('对象', j.target_year)}${field('采集时间', j.fetched_at)}</div>
@@ -857,6 +891,7 @@ pages.job = async (_, query) => {
       </div>
     </div>`;
   $('#to-es')?.addEventListener('click', e => openApplication(e.target, jobUrl));
+  $('#add-dates').onclick = e => act(e.target, () => openDatesDialog(jobUrl));
   $('#analyze').onclick = e => startTask(e.target, '/api/job/analyze', { url: jobUrl }, () => render());
   $('#relevance').onsubmit = e => {
     e.preventDefault();

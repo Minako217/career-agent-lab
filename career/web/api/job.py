@@ -26,6 +26,11 @@ def job(body: UrlBody):
     return svc.job_detail(body.url)
 
 
+@router.post('/job/dates', summary='报名开始 / 截止日期候选（用于加入日程安排）')
+def job_dates(body: UrlBody):
+    return svc.job_dates(body.url)
+
+
 @router.post('/job/analyze', summary='四角色岗位分析（后台任务，只发送 JD）')
 def analyze(body: UrlBody):
     from career.analysis import prepare_application
