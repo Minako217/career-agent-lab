@@ -47,6 +47,7 @@
 ```
 
 每次运行：采集外资就活工程师岗位列表（`--url` 可换）→ 只用**本次采集的岗位库**（本轮的 `jobs.sqlite3`）匹配 5 个推荐 → 弹出 macOS 通知。
+匹配会沿用 7 天内的既有评估：岗位内容（不计采集时间）和已确认档案都没变的岗位不再调用模型，只评估新出现或内容有变化的岗位（缓存在 `outputs/recommendations/evaluation_cache.json`；`recommend --no-cache` 可全部重新评估）。截止日期等规则每次仍重新检查。
 定时由 launchd（`~/Library/LaunchAgents/com.career-agent.daily.plist`）执行，电脑睡眠时错过的时刻会在唤醒后补跑；关机时不运行。
 运行记录在 `outputs/daily/`，日志在 `outputs/daily/launchd.log`；结果也出现在网页「岗位提取」「岗位匹配」中，「岗位匹配」页顶部可开启/关闭定时或立即运行。
 

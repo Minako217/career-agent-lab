@@ -1,6 +1,8 @@
 """读取长期档案和既有数据库，筛选并按可追溯依据推荐3–5个岗位。"""
 import argparse
 from contextlib import closing
+import copy
+import hashlib
 from datetime import date, datetime
 import json
 from pathlib import Path
@@ -15,6 +17,37 @@ from career.jobs.recommendation_dates import date_priority, date_sort_key, SORT_
 
 from career.core.paths import ROOT
 WEIGHTS={'role':30,'skills':30,'experience':20,'practical':20}
+CACHE_DAYS=7
+
+
+class EvaluationCache:
+    """匹配评估缓存：岗位内容与已确认档案都没变时沿用上次的评估，不再调用模型。
+
+    键为岗位内容（不含采集时间）与档案摘要的哈希；条目 CACHE_DAYS 天后过期，让模型按新日期重新判断。
+    报名截止等日期规则每次仍由 prefilter 重新检查；沿用前也会按当前岗位与事实重新校验。"""
+    def __init__(self,path,days=CACHE_DAYS,now=None):
+        self.path=Path(path); self.now=now or datetime.now(ZoneInfo('Asia/Tokyo'))
+        try: entries=json.loads(self.path.read_text(encoding='utf-8'))
+        except (OSError,ValueError): entries={}
+        cutoff=self.now.timestamp()-days*86400
+        self.entries={k:v for k,v in entries.items() if isinstance(v,dict) and v.get('saved',0)>=cutoff}
+
+    def key(self,job,profile):
+        content={k:v for k,v in job_payload(job).items() if k!='fetched_at'}
+        return hashlib.sha256(json.dumps([content,digest(profile)],ensure_ascii=False,sort_keys=True,default=str).encode()).hexdigest()
+
+    def get(self,job,profile):
+        entry=self.entries.get(self.key(job,profile))
+        return copy.deepcopy(entry['result']) if entry else None
+
+    def put(self,job,profile,result):
+        self.entries[self.key(job,profile)]={'saved':self.now.timestamp(),'url':job['url'],'result':result}
+
+    def save(self):
+        self.path.parent.mkdir(parents=True,exist_ok=True)
+        tmp=self.path.with_suffix('.tmp')
+        tmp.write_text(json.dumps(self.entries,ensure_ascii=False),encoding='utf-8')
+        tmp.replace(self.path)
 
 
 def evaluation_schema():
@@ -129,7 +162,7 @@ def validate_evaluations(results,jobs,facts):
     return results
 
 
-def recommend(jobs,profile,as_of,evaluator,count=5,sort_by='match',selections=None,now=None):
+def recommend(jobs,profile,as_of,evaluator,count=5,sort_by='match',selections=None,now=None,cache=None):
     diagnostics=audit(profile,as_of)
     if diagnostics['missing']: raise ValueError('推荐前请补充：'+'；'.join(diagnostics['missing']))
     eligible=[]; excluded=[]; warnings={}; priorities={}
@@ -142,30 +175,46 @@ def recommend(jobs,profile,as_of,evaluator,count=5,sort_by='match',selections=No
             if priority['exclude']: reasons.append('所选选考性质的全部已确认平台批次均已截止')
         if reasons: excluded.append({'url':j['url'],'title':j.get('title'),'reasons':reasons})
         else: eligible.append(j)
-    evaluated=[]; failures=[]
-    for start in range(0,len(eligible),3):
-        batch=eligible[start:start+3]
+    evaluated=[]; failures=[]; pending=[]
+    for j in eligible:
+        hit=cache.get(j,profile) if cache else None
         try:
-            results=validate_evaluations(evaluator(batch,profile,as_of),batch,current_facts(profile,as_of))
-            evaluated.extend(results)
-            print(f'已完成评估 {min(start+len(batch),len(eligible))}/{len(eligible)} 条，当前成功 {len(evaluated)} 条',flush=True)
-        except Exception as error:
-            from career.core.codex_backend import CodexUnavailableError
-            if isinstance(error, CodexUnavailableError):
-                failures.extend({'url':j['url'],'error':str(error)} for j in eligible[start:])
+            if hit is None: raise ValueError
+            evaluated.extend(validate_evaluations([hit],[j],current_facts(profile,as_of)))
+        except (ValueError,KeyError,TypeError):  # 未命中，或旧评估与当前岗位/事实对不上
+            pending.append(j)
+    reused=len(evaluated)
+    if cache: print(f'沿用既有评估 {reused} 条（岗位与档案未变），需调用模型评估 {len(pending)} 条',flush=True)
+
+    def done(results,batch):
+        evaluated.extend(results)
+        if cache:
+            for r in results: cache.put(next(j for j in batch if j['url']==r['url']),profile,r)
+    try:
+        for start in range(0,len(pending),3):
+            batch=pending[start:start+3]
+            try:
+                done(validate_evaluations(evaluator(batch,profile,as_of),batch,current_facts(profile,as_of)),batch)
+                print(f'已完成评估 {min(start+len(batch),len(pending))}/{len(pending)} 条，当前成功 {len(evaluated)-reused} 条',flush=True)
+            except Exception as error:
+                from career.core.codex_backend import CodexUnavailableError
+                if isinstance(error, CodexUnavailableError):
+                    failures.extend({'url':j['url'],'error':str(error)} for j in pending[start:])
+                    break
+                print(f'本批校验失败，逐岗重试一次：{error}',flush=True)
+                for j in batch:
+                    try:
+                        done(validate_evaluations(evaluator([j],profile,as_of),[j],current_facts(profile,as_of)),[j])
+                    except Exception as retry_error:
+                        if isinstance(retry_error, CodexUnavailableError):
+                            failures.extend({'url':left['url'],'error':str(retry_error)} for left in pending[start+batch.index(j):])
+                            break
+                        failures.append({'url':j['url'],'error':str(retry_error)})
+                else:
+                    continue
                 break
-            print(f'本批校验失败，逐岗重试一次：{error}',flush=True)
-            for j in batch:
-                try:
-                    evaluated.extend(validate_evaluations(evaluator([j],profile,as_of),[j],current_facts(profile,as_of)))
-                except Exception as retry_error:
-                    if isinstance(retry_error, CodexUnavailableError):
-                        failures.extend({'url':pending['url'],'error':str(retry_error)} for pending in eligible[start+batch.index(j):])
-                        break
-                    failures.append({'url':j['url'],'error':str(retry_error)})
-            else:
-                continue
-            break
+    finally:
+        if cache: cache.save()  # 中途失败也保留已完成的评估
     index={j['url']:j for j in jobs}
     good=[r for r in evaluated if r['eligibility']!='exclude']
     # 优先已满足已知资格，其次有条件候选；同组按透明总分排序。
@@ -180,7 +229,7 @@ def recommend(jobs,profile,as_of,evaluator,count=5,sort_by='match',selections=No
                              date_priority=priorities.get(r['url']),
                              source_warnings=warnings[r['url']]))
     return {'as_of':str(as_of),'profile_hash':digest(profile),'profile_version':profile.get('version'),
-            'profile_check':diagnostics,'total':len(jobs),'evaluated_count':len(evaluated),'excluded':excluded,
+            'profile_check':diagnostics,'total':len(jobs),'evaluated_count':len(evaluated),'reused_count':reused,'excluded':excluded,
             'evaluations':evaluated,
             'model_excluded':[r for r in evaluated if r['eligibility']=='exclude'],'failed':failures,
             'recommendations':selected,'complete':not failures,'sort_by':sort_by,
@@ -189,7 +238,8 @@ def recommend(jobs,profile,as_of,evaluator,count=5,sort_by='match',selections=No
 
 
 def markdown(report):
-    lines=['# 岗位匹配结果',report['note'],f"日期：{report['as_of']}；已评估{report['evaluated_count']}/{report['total']}条（另有规则排除）。"]
+    lines=['# 岗位匹配结果',report['note'],f"日期：{report['as_of']}；已评估{report['evaluated_count']}/{report['total']}条（另有规则排除）"
+           +(f"，其中{report['reused_count']}条沿用{CACHE_DAYS}天内的既有评估。" if report.get('reused_count') else '。')]
     lines.append(f"排序：{SORT_LABELS[report.get('sort_by','match')]}；基准时间：{report.get('ranking_time',report['as_of'])}")
     scope=report.get('search_scope')
     if scope:
@@ -221,6 +271,7 @@ def main(argv=None):
     p.add_argument('--check-only',action='store_true',help='只检查档案和规则筛选，不调用模型、不生成推荐')
     p.add_argument('--allow-profile-api-transfer','--allow-profile-transfer',dest='allow_profile_api_transfer',action='store_true',help='明确允许本次将个人事实和偏好发送至项目配置的OpenAI（Codex 或手动选择的 API）进行匹配')
     p.add_argument('--output-root',type=Path,default=ROOT/'outputs/recommendations')
+    p.add_argument('--no-cache',action='store_true',help=f'不沿用既有评估，全部重新调用模型（默认沿用 {CACHE_DAYS} 天内岗位与档案都未变的评估）')
     starts=p.add_mutually_exclusive_group()
     starts.add_argument('--from-time',type=parse_time,help='入库开始时刻，日本时间；省略结束时刻则截至现在')
     starts.add_argument('--from-date',type=date.fromisoformat,help='入库开始日期，含当天')
@@ -264,7 +315,8 @@ def main(argv=None):
         def evaluator(batch,profile,day):
             print('正在比较：'+' / '.join(j['title'] for j in batch),flush=True)
             return evaluate(batch,profile,day,client,config)
-        report=recommend(jobs,profile,day,evaluator,args.count,args.sort_by,args.selection,current)
+        cache=None if args.no_cache else EvaluationCache(args.output_root/'evaluation_cache.json',now=current)
+        report=recommend(jobs,profile,day,evaluator,args.count,args.sort_by,args.selection,current,cache)
     report['model_backend']={'provider':config['provider'],'model':config['model']}
     report['search_scope']=scope
     out=args.output_root/datetime.now(ZoneInfo('Asia/Tokyo')).strftime('%Y%m%d_%H%M%S_%f')
