@@ -115,23 +115,12 @@ class BrowserTaskTests(unittest.TestCase):
 class ServerTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.httpd = server.make_server(18765)
-        cls.port = cls.httpd.server_address[1]
-        threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.httpd.shutdown()
-        cls.httpd.server_close()
+        from fastapi.testclient import TestClient
+        cls.client = TestClient(server.app, base_url='http://127.0.0.1:8765', raise_server_exceptions=False)
 
     def request(self, method, path, body=None, headers=None):
-        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
-        conn.request(method, path, json.dumps(body) if body is not None else None,
-                     {'Host': f'127.0.0.1:{self.port}', **(headers or {})})
-        res = conn.getresponse()
-        data = res.read()
-        conn.close()
-        return res.status, data
+        res = self.client.request(method, path, json=body, headers=headers or {})
+        return res.status_code, res.content
 
     def test_page_and_settings(self):
         status, body = self.request('GET', '/')
@@ -142,6 +131,7 @@ class ServerTests(unittest.TestCase):
     def test_writes_need_custom_header_and_local_host(self):
         self.assertEqual(self.request('POST', '/api/settings', {'provider': 'api'})[0], 403)
         self.assertEqual(self.request('GET', '/api/settings', headers={'Host': 'evil.example'})[0], 403)
+        self.assertEqual(self.request('GET', '/', headers={'Host': 'evil.example'})[0], 403)
         status, body = self.request('POST', '/api/settings', {'provider': 'gpt'}, {'X-Career': '1'})
         self.assertEqual((status, json.loads(body)['error']), (400, '模型后端须为 codex 或 api'))
 
@@ -149,6 +139,30 @@ class ServerTests(unittest.TestCase):
         status, body = self.request('POST', '/api/recommend', {}, {'X-Career': '1'})
         self.assertEqual(status, 400)
         self.assertIn('同意', json.loads(body)['error'])
+
+    def test_errors_use_the_page_format(self):
+        status, body = self.request('POST', '/api/schedule/abc/delete', {}, {'X-Career': '1'})
+        self.assertEqual(status, 400)
+        self.assertIn('event_id', json.loads(body)['error'])
+        self.assertEqual(json.loads(self.request('GET', '/api/nothing')[1]), {'error': '没有该接口'})
+        status, body = self.request('POST', '/api/applications/1/save', {'answers': {}}, {'X-Career': '1'})
+        self.assertEqual(status, 400)
+        self.assertIn('version', json.loads(body)['error'])
+
+    def test_api_docs_list_every_page(self):
+        spec = json.loads(self.request('GET', '/openapi.json')[1])
+        tags = {tag for path in spec['paths'].values() for op in path.values() for tag in op.get('tags', [])}
+        self.assertEqual(tags, {'通用', '岗位提取', '岗位匹配', '岗位详情', 'ES', '求职记录', '日程安排', '个人信息'})
+        self.assertEqual(self.request('GET', '/docs')[0], 200)
+
+    def test_blank_form_fields_count_as_unset(self):
+        argv = []
+        with patch.object(svc, 'collect_argv', side_effect=lambda form: argv.append(form) or ['https://example.com']), \
+                patch.object(server.TASKS, 'start', return_value=type('T', (), {'view': lambda self: {}})()):
+            status, _ = self.request('POST', '/api/collect', {'url': 'https://example.com', 'limit': '', 'delay': '1'},
+                                     {'X-Career': '1'})
+        self.assertEqual(status, 200)
+        self.assertEqual(argv[0], {'url': 'https://example.com', 'limit': None, 'delay': 1.0})
 
 
 class ProfileEditTests(unittest.TestCase):

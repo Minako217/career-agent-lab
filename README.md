@@ -17,7 +17,7 @@
 ## 网页版
 
 ```bash
-.venv/bin/python -m career web          # 打开 http://127.0.0.1:8765（端口被占用时自动顺延）
+.venv/bin/python -m career web          # 打开 http://127.0.0.1:8765（端口被占用时自动顺延）；接口文档在 /docs
 ```
 
 网页提供与命令行相同的五项功能，另有求职记录与日程安排，后台调用的是同一套函数：
@@ -34,6 +34,7 @@
 
 - 需要较长时间或需要回答的操作在右侧「控制台」中运行：命令行里的提问（选编号、读取当前页、确认填写等）会变成按钮或输入框。右上角「任务」可找回之前的任务。
 - 向模型发送个人信息的操作（匹配、相关性、起草、简历抽取）每次都需要勾选同意；右上角可切换 Codex / OpenAI API。
+- 后台为 FastAPI：接口按页面分在 `career/web/api/`，请求体由 Pydantic 模型校验；`/docs` 可查看并试用全部接口（写操作需在请求头填 `X-Career: 1`）。
 - 只监听本机，写操作要求网页自带的请求头并校验 Host；简历文件只在仓库外的私有目录临时保存，抽取后删除。
 - 浏览器窗口同一时间只能有一个（采集与填写共用登录状态）；程序不会点击任何按钮，提交始终由本人完成。
 
@@ -172,7 +173,7 @@ python3 -m venv .venv
 ```text
 career/
   __main__.py          统一入口：python -m career <命令>
-  web/                 本地网页：server.py（HTTP 接口）、services.py（各功能）、tasks.py（后台任务与控制台）、static/（页面）
+  web/                 本地网页：server.py（FastAPI 应用与启动）、api/（各页面的接口路由与请求模型）、services.py（各功能）、tasks.py（后台任务与控制台）、static/（页面）
   apply.py             总入口：按进度引导岗位分析 → ES 判断/入口 → 采集 → 起草 → 审核 → 填写 → 提交
   core/                公共层
     llm.py, codex_backend.py   模型配置与请求（默认 Codex，--provider api 可选）
