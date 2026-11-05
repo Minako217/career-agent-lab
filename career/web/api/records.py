@@ -13,6 +13,7 @@ class StatusFields(Form):
     submit_status: OptionalStr = None
     mail_status: OptionalStr = None
     es_status: OptionalStr = None
+    awaiting_result: bool | None = None  # 所有流程暂时完成，等待邮件通知结果（每天 9 点看邮箱）
 
 
 class SubmissionBody(StatusFields):
@@ -40,7 +41,7 @@ def add_submission(body: SubmissionBody):
 def edit_submission(sub_id: int, body: StatusFields):
     from career.jobs import submissions
     changes = {'submit_status': body.submit_status, 'mail_status': body.mail_status, 'es_status': body.es_status,
-               'submitted_on': body.date}
+               'submitted_on': body.date, 'awaiting_result': body.awaiting_result}
     return {'item': submissions.update(sub_id, changes, svc.DEFAULT_DB)}
 
 

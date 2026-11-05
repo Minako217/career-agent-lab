@@ -49,6 +49,12 @@ async def extract_profile(request: Request):
                                  exclusive='profile'))
 
 
+@router.post('/discard', summary='放弃一份变更预览')
+def discard_profile(body: ConfirmBody):
+    svc.profile_discard(body.pending)
+    return svc.profile_view()
+
+
 @router.post('/confirm', summary='确认变更预览并写入档案')
 def confirm_profile(body: ConfirmBody):
     version = svc.profile_confirm(body.pending)

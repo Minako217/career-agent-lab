@@ -369,6 +369,39 @@ def reopen(ref, note=None, path=DEFAULT_DB):
         return _move(db, app, 'draft', 'reopen', note=note, approved_version=None)
 
 
+def delete_and_renumber(ref, folder_roots=(), path=DEFAULT_DB):
+    """删除一个申请（ES 版本、事件、各目录下的 app<ID> 文件夹），再把其余申请按原顺序重新编号为 1、2、3…。
+
+    folder_roots：按申请 ID 分文件夹的目录（页面快照、修改表）；文件夹随编号一起改名，版本里记录的快照路径同步改写。
+    返回 {旧ID: 新ID}（只含编号变了的）。四角色岗位分析的输出目录按时间命名，不删除。
+    """
+    import shutil
+    with transaction(path) as db:
+        app = _fetch(db, ref)
+        db.execute('PRAGMA defer_foreign_keys=ON')  # 改主键时子表先后更新，提交时再统一检查外键
+        for table in ('es_versions', 'application_events'):
+            db.execute(f'DELETE FROM {table} WHERE application_id=?', (app['id'],))
+        db.execute('DELETE FROM applications WHERE id=?', (app['id'],))
+        mapping = {}
+        for new, (old,) in enumerate(db.execute('SELECT id FROM applications ORDER BY id').fetchall(), 1):
+            if old == new:
+                continue  # 从小到大改号：新号一定比旧号小，且已空出来
+            mapping[old] = new
+            db.execute('UPDATE applications SET id=? WHERE id=?', (new, old))
+            for table in ('es_versions', 'application_events'):
+                db.execute(f'UPDATE {table} SET application_id=? WHERE application_id=?', (new, old))
+            for row_id, questions in db.execute('SELECT id, questions_json FROM es_versions WHERE application_id=?', (new,)).fetchall():
+                moved = questions.replace(f'/app{old}/', f'/app{new}/')
+                if moved != questions:
+                    db.execute('UPDATE es_versions SET questions_json=? WHERE id=?', (moved, row_id))
+    for root in map(Path, folder_roots):
+        shutil.rmtree(root / f"app{app['id']}", ignore_errors=True)
+        for old, new in sorted(mapping.items()):
+            if (root / f'app{old}').exists():
+                (root / f'app{old}').rename(root / f'app{new}')
+    return mapping
+
+
 def list_applications(status=None, path=DEFAULT_DB):
     with transaction(path) as db:
         sql, args = 'SELECT * FROM applications', []

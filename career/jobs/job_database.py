@@ -18,7 +18,7 @@ DEFAULT_DB = ROOT/'data/jobs_master.sqlite3'
 COLUMNS = ['id','url','title','选考性质','company','业界','职种','job_content','requirements','location',
            'application_start','application_deadline','event_start','event_end','target_year','status','error',
            'fetched_at','imported_at','markdown_path','final_url','missing_fields','review_fields','links','schedules',
-           'recruitment_type','full_jd','date_evidence','source_key']
+           'recruitment_type','full_jd','date_evidence','source_key','platform']
 META = ['first_imported_at','last_imported_at','master_added_at','updated_at',
         'last_attempt_status','source_database','source_record_id','source_order','last_attempt_order']
 
@@ -32,6 +32,18 @@ def canonical_url(url):
     if p.scheme not in ('https','http') or not p.hostname:
         raise ValueError('岗位缺少有效 URL')
     return urlunsplit((p.scheme.lower(),p.netloc.lower(),p.path.rstrip('/'),p.query,''))
+
+
+def duplicate_key(job):
+    """跨平台去重：规范化企业名（去法人格、职种后缀）+ 规范化岗位名（去空白与装饰符号）相同即视为同一岗位。"""
+    title=re.sub(r'[\s★☆◆◇■□●○◎※＼／|｜【】\[\]「」『』!！?？]','',canonical(job.get('title') or ''))
+    return company_key(job.get('company'))+'|'+title.casefold()
+
+
+def company_key(name):
+    """规范化企业名：去法人格和末尾括号注记、去空白，忽略大小写。"""
+    company=re.sub(r'株式会社|有限会社|合同会社|\(株\)|（株）|\s*[（(][^（）()]*[）)]\s*$','',canonical(name or ''))
+    return re.sub(r'\s','',company).casefold()
 
 
 def instant(value):
@@ -77,6 +89,9 @@ def initialize(db):
         for c in COLUMNS+META) + ', UNIQUE(url))')
     db.execute('CREATE TABLE IF NOT EXISTS collection_runs (id INTEGER PRIMARY KEY, source_path TEXT NOT NULL, digest TEXT NOT NULL, synced_at TEXT NOT NULL, record_count INTEGER NOT NULL, UNIQUE(source_path,digest))')
     db.execute('CREATE TABLE IF NOT EXISTS job_versions (id INTEGER PRIMARY KEY, job_id INTEGER NOT NULL REFERENCES jobs(id), run_id INTEGER REFERENCES collection_runs(id), recorded_at TEXT NOT NULL, imported_at TEXT, payload_json TEXT NOT NULL, evidence_json TEXT, kind TEXT NOT NULL)')
+    columns={r[1] for r in db.execute('PRAGMA table_info(jobs)')}
+    for column in [c for c in COLUMNS+META if c not in columns]:  # 旧总库补上后来新增的列（如 platform）
+        db.execute(f'ALTER TABLE jobs ADD COLUMN "{column}" TEXT')
     for field in ['company','职种','选考性质','location','imported_at','first_imported_at','last_imported_at']:
         db.execute(f'CREATE INDEX IF NOT EXISTS "jobs_{field}" ON jobs("{field}")')
     db.execute('CREATE INDEX IF NOT EXISTS versions_job ON job_versions(job_id)')
@@ -176,6 +191,50 @@ def _rebuild_job(db, job):
     del changes['url']
     db.execute('UPDATE jobs SET '+','.join('"'+k+'"=?' for k in changes)+' WHERE id=?',list(changes.values())+[job['id']])
     return True
+
+
+def run_platforms(source, list_url=None):
+    """一批提取的平台名：该批数据库里岗位的 platform 列；旧批次没有该列时按列表页地址判断。"""
+    from career.jobs import sources
+    names = []
+    if Path(source).exists():
+        try:
+            with closing(sqlite3.connect(Path(source).resolve().as_uri() + '?mode=ro', uri=True)) as conn:
+                names = [r[0] for r in conn.execute("SELECT platform, COUNT(*) FROM jobs WHERE COALESCE(platform, '') != '' "
+                                                    'GROUP BY platform ORDER BY 2 DESC')]
+        except sqlite3.Error:
+            pass
+    if not names and list_url:
+        names = [list_url.split('：', 1)[1]] if list_url.startswith('手动导入：') else [sources.platform_of(list_url)]
+    return names
+
+
+def run_list_url(source):
+    folder = Path(source).parent
+    try:
+        return json.loads((folder/'manifest.json').read_text(encoding='utf-8')).get('list_url')
+    except (OSError, ValueError):
+        return None
+
+
+def select_runs(master_path=DEFAULT_DB, run_ids=None, since=None, platforms=None):
+    """按批次编号、提取时间（since 之后）和平台挑选提取批次；返回仍存在的批次数据库 [{id, source_path, synced_at, platforms}]。"""
+    path = Path(master_path)
+    if not path.exists(): return []
+    with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro', uri=True)) as db:
+        rows = db.execute('SELECT id, source_path, synced_at FROM collection_runs ORDER BY id DESC').fetchall()
+    chosen = []
+    for run_id, source, synced_at in rows:
+        if run_ids is not None and run_id not in run_ids: continue
+        if since:
+            try: when = datetime.fromisoformat(synced_at)
+            except (TypeError, ValueError): continue
+            if when.tzinfo is None or when < since: continue
+        if not Path(source).exists(): continue
+        names = run_platforms(source, run_list_url(source))
+        if platforms and not set(names) & set(platforms): continue
+        chosen.append({'id': run_id, 'source_path': source, 'synced_at': synced_at, 'platforms': names})
+    return chosen
 
 
 def delete_runs(run_ids, master_path=DEFAULT_DB, collection_root=ROOT/'outputs/job-collection'):

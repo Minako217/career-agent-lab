@@ -32,6 +32,12 @@ class Form(BaseModel):
         return self.model_dump()
 
 
+class ImageData(BaseModel):
+    """网页上传的图片：base64，可带 data:image/...;base64, 前缀。"""
+    name: str = 'image.png'
+    data: str
+
+
 class Consent(Form):
     consent: bool = False
 
@@ -43,6 +49,7 @@ class UrlBody(Form):
 class FilterForm(Form):
     """岗位库筛选，与 python -m career browse 的条件相同。"""
     run_id: OptionalInt = None
+    run_ids: OptionalStr = None  # 多选的提取批次，逗号分隔
     from_date: OptionalStr = None
     to_date: OptionalStr = None
     keyword_mode: OptionalStr = None
@@ -50,6 +57,9 @@ class FilterForm(Form):
     role: Words = None
     selection: Words = None
     location: Words = None
+    title_group: Words = None  # 岗位名类别（网页）
+    industry: Words = None  # 业界类别（网页）
+    exclude: Words = None  # 排除：原文写了这些选考环节的岗位（网页）
     keyword: Words = None
     content_keyword: Words = None
 

@@ -34,8 +34,8 @@ def require_fillable(version):
     answered = {a['question_id'] for a in version['answers']}
     missing = [q['question_id'] for q in version['questions'] if q['question_id'] in answered and not q.get('locator')]
     if missing:
-        raise ValueError(f"版本 {version['version']} 的题目 {', '.join(missing)} 没有页面输入框信息（不是基于 ES 页面快照起草的），"
-                         '无法自动填写；请先用 python -m career es-open 采集 ES 页面，再用 python -m career es draft 起草')
+        raise ValueError(f"版本 {version['version']} 的题目 {', '.join(missing)} 没有页面输入框信息（来自 ES 截图，或不是基于 ES 页面快照起草的），"
+                         '无法自动填写；请把回答复制到官网，或用 python -m career es-open 采集 ES 页面后重新起草')
 
 
 def plan(version, snapshot, done):

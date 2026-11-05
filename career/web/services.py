@@ -22,7 +22,7 @@ from career.es import es_review
 from career.es.es_capture import SNAPSHOT_ROOT
 from career.jobs import categories
 from career.jobs.browse_jobs import query_jobs
-from career.jobs.job_database import DEFAULT_DB, canonical_url, default_databases, find_jobs
+from career.jobs.job_database import DEFAULT_DB, canonical_url, default_databases, find_jobs, run_platforms
 
 JST = ZoneInfo('Asia/Tokyo')
 RECOMMEND_ROOT = ROOT / 'outputs/recommendations'
@@ -31,7 +31,7 @@ UPLOAD_ROOT = PRIVATE / 'uploads'
 LIST_FIELDS = ('company', 'role', 'selection', 'location', 'keyword', 'content_keyword')
 FILTER_KEYS = {'company': 'company', 'role': '职种', 'selection': '选考性质', 'location': 'location',
                'keyword': 'keyword', 'content_keyword': 'content_keyword'}
-SUMMARY_KEYS = ('id', 'url', 'title', 'company', '选考性质', '职种', '业界', 'location', 'application_start',
+SUMMARY_KEYS = ('id', 'url', 'title', 'company', 'platform', '选考性质', '职种', '业界', 'location', 'application_start',
                 'application_deadline', 'event_start', 'event_end', 'target_year', 'status', 'imported_at', 'fetched_at')
 
 
@@ -108,7 +108,7 @@ def collect_argv(form):
 
 
 def collect_runs(db=DEFAULT_DB):
-    """采集记录：总库的同步批次，附各批次 summary.json 中的列表地址与成功/失败数。"""
+    """采集记录：总库的同步批次，附各批次 summary.json 中的列表地址与成功/失败数、平台名。"""
     if not Path(db).exists():
         return []
     with closing(sqlite3.connect(Path(db).resolve().as_uri() + '?mode=ro', uri=True)) as conn:
@@ -125,7 +125,8 @@ def collect_runs(db=DEFAULT_DB):
                     pass
         runs.append({'id': run_id, 'folder': folder.name, 'synced_at': synced_at, 'record_count': count,
                      'list_url': summary.get('list_url'), 'failed': summary.get('failed'),
-                     'succeeded': summary.get('success'), 'available': Path(source).exists()})
+                     'succeeded': summary.get('success'), 'available': Path(source).exists(),
+                     'platforms': run_platforms(source, summary.get('list_url'))})
     return runs
 
 
@@ -137,33 +138,144 @@ def run_database(run_id, db=DEFAULT_DB):
     return Path(row[0])
 
 
+def run_ids_of(form):
+    """选中的提取批次：run_ids（逗号分隔，可多选）或旧的单个 run_id。"""
+    raw = form.get('run_ids') or form.get('run_id') or ''
+    ids = []
+    for part in str(raw).split(','):
+        if part.strip():
+            if not part.strip().isdigit():
+                raise ValueError('提取批次编号无效')
+            ids.append(int(part))
+    return list(dict.fromkeys(ids))
+
+
+def run_label(run):
+    """「2026年11月5日9时 外資就活官网上」：提取时间（日本时间，精确到时）+ 平台。"""
+    try:
+        t = datetime.fromisoformat(run['synced_at']).astimezone(JST)
+        when = f'{t.year}年{t.month}月{t.day}日{t.hour}时'
+    except (TypeError, ValueError):
+        when = '时间未知'
+    names = '・'.join(run.get('platforms') or []) or '未知平台'
+    return f"{when} {names}{'' if names.endswith('官网') else '官网'}上"
+
+
+def runs_title(ids, count, runs=None):
+    runs = {r['id']: r for r in (runs if runs is not None else collect_runs())}
+    labels = [run_label(runs[i]) if i in runs else f'第 {i} 批' for i in sorted(ids, reverse=True)]
+    return f"{'、'.join(labels)} 的提取结果（共{count}个）"
+
+
 def filter_words(form):
     """表单条件 → 岗位库筛选关键词；选考性质与地点的类别展开为原文关键词。"""
     return {FILTER_KEYS[k]: categories.expand(FILTER_KEYS[k], as_list(form.get(k))) for k in LIST_FIELDS}
 
 
+# 网页上点选的类别组：表单字段 → categories 中的组名
+FACETS = {'selection': '选考性质', 'location': 'location', 'title_group': '岗位名', 'industry': '业界', 'exclude': '排除'}
+
+
+def facet_options(jobs, chosen):
+    """每个类别按钮旁的数字：满足其他各组已选条件、且属于该类别的岗位数。
+    「排除」组相反：选中的环节一个也没写的岗位才保留；数字为写了该环节（会被排除）的岗位数。"""
+    def ok(field, labels, job):
+        hit = any(categories.record_matches(field, label, job) for label in labels)
+        return not hit if field == '排除' else hit
+
+    def passes(job, skip=None):
+        return all(ok(field, labels, job) for field, labels in chosen.items() if labels and field != skip)
+    options = {}
+    for field in FACETS.values():
+        pool = [j for j in jobs if passes(j, field)]
+        options[field] = [{'label': label, 'count': sum(categories.record_matches(field, label, j) for j in pool)}
+                          for label in categories.GROUPS[field]]
+    return [j for j in jobs if passes(j)], options
+
+
 def browse(form):
-    """浏览岗位：与 python -m career browse 相同的筛选；run_id 时只看该批次。"""
-    paths = [run_database(int(form['run_id']))] if form.get('run_id') else default_databases()
-    filters = {field: words for field, words in filter_words(form).items() if words}
+    """浏览岗位：与 python -m career browse 相同的筛选；选了提取批次时只看这些批次（多批合并，同一岗位只算一次）。
+    类别（选考性质、地点、岗位名、业界）在取出岗位后筛选，并返回随条件变化的各类别岗位数。"""
+    ids = run_ids_of(form)
+    paths = [run_database(i) for i in ids] if ids else default_databases()
+    facet_fields = {FILTER_KEYS[k] for k in FACETS if k in FILTER_KEYS}
+    filters = {field: words for field, words in filter_words(form).items() if words and field not in facet_fields}
     start, end = day(form.get('from_date')), day(form.get('to_date'))
     result = query_jobs(paths, start, end, filters=filters, interval=bool(start or end),
                         keyword_mode=form.get('keyword_mode') or 'fuzzy')
+    chosen = {field: as_list(form.get(key)) for key, field in FACETS.items()}
+    matched, options = facet_options(result['jobs'], chosen)
     jobs = [dict({k: j.get(k) for k in SUMMARY_KEYS}, keyword_matches=j.get('keyword_matches', []),
-                 filter_time=j.get('filter_time')) for j in result['jobs']]
-    return {'jobs': jobs, 'matched_count': result['matched_count'], 'unknown_time_count': result['unknown_time_count'],
-            'keyword_expansions': result['keyword_expansions']}
+                 filter_time=j.get('filter_time'), **t) for j, t in zip(matched, job_tags(matched))]
+    return {'jobs': jobs, 'matched_count': len(jobs), 'unknown_time_count': result['unknown_time_count'],
+            'keyword_expansions': result['keyword_expansions'], 'options': options,
+            'title': runs_title(ids, len(jobs)) if ids else None}
 
 
 def filter_options():
-    """筛选项：选考性质与地点的归并类别，附总库中各类别的岗位数。"""
+    """筛选项：各类别组，附总库中各类别的岗位数。"""
     rows = []
     for path in default_databases():
         with closing(sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)) as conn:
             conn.row_factory = sqlite3.Row
             rows += [dict(r) for r in conn.execute('SELECT * FROM jobs')]
-    unique = {canonical_url(r['url']): r for r in rows if r.get('url')}.values()
-    return {field: categories.counts(field, (r.get(field) for r in unique)) for field in categories.GROUPS}
+    unique = list({canonical_url(r['url']): r for r in rows if r.get('url')}.values())
+    return facet_options(unique, {})[1]
+
+
+# ---------- 岗位标注：对我的优先级（S/A/B/C）与企业规模 ----------
+
+def priority_of(job):
+    """按定向规则（targeting.json）的职位等级；不属于目标职位的为 C。lower 为降低优先级的理由。"""
+    from career.jobs import targeting
+    tier = targeting.tier_of(job)
+    return {'tier': tier['tier'] if tier else 'C', 'role': tier['role'] if tier else '目标职位以外',
+            'inferred': bool(tier) and tier['where'] == 'JD',
+            'evidence': tier and f"{tier['where']}：「{tier['excerpt']}」", 'lower': targeting.lower_priority(job)}
+
+
+def job_tags(jobs, db=DEFAULT_DB):
+    """完整岗位记录（含 JD）→ 每个岗位的 {priority, size}。"""
+    from career.jobs import company_size
+    return [{'priority': priority_of(j), 'size': size, 'company_key': company_size.company_key(j.get('company'))}
+            for j, size in zip(jobs, company_size.resolve(jobs, db))]
+
+
+def master_rows(urls, db=DEFAULT_DB):
+    """总库中这些链接的完整岗位记录（找不到的用 None）。"""
+    keys = [canonical_url(u) for u in urls]
+    if not keys or not Path(db).exists():
+        return [None] * len(keys)
+    with closing(sqlite3.connect(Path(db).resolve().as_uri() + '?mode=ro', uri=True)) as conn:
+        conn.row_factory = sqlite3.Row
+        try:
+            rows = {r['url']: dict(r) for r in conn.execute(f'SELECT * FROM jobs WHERE url IN ({",".join("?" * len(keys))})', keys)}
+        except sqlite3.OperationalError:
+            return [None] * len(keys)
+    return [rows.get(k) for k in keys]
+
+
+def tag_items(items, db=DEFAULT_DB):
+    """只有链接和企业名等摘要的条目（推荐结果）：从总库取完整记录后标注。"""
+    full = [row or item for item, row in zip(items, master_rows([i['url'] for i in items], db))]
+    for item, tags in zip(items, job_tags(full, db)):
+        item.update(tags)
+    return items
+
+
+def estimate_company_sizes():
+    """后台任务：用模型推测总库中还没有规模的企业。"""
+    from career.jobs import company_size
+    from career.jobs.recommend_jobs import load_jobs
+    pending = company_size.unknown_companies(load_jobs(default_databases()), DEFAULT_DB)
+    if not pending:
+        print('所有企业都已有规模，不需要推测')
+        return {'saved': 0, 'unknown': 0}
+    if len(pending) > company_size.MAX_ESTIMATE:
+        print(f'未知企业 {len(pending)} 家，本次推测前 {company_size.MAX_ESTIMATE} 家；可再运行一次')
+    client_ctx, config = model_session()
+    with client_ctx as client:
+        return company_size.estimate(client, config, pending, DEFAULT_DB, log=lambda m: print(m, flush=True))
 
 
 # ---------- 2. 岗位匹配 ----------
@@ -171,7 +283,7 @@ def filter_options():
 def recommend_argv(form):
     if not form.get('consent'):
         raise ValueError('岗位匹配会把已确认的个人事实和偏好发送给模型；请先勾选同意')
-    argv = ['--count', str(int(form.get('count') or 5)), '--sort-by', form.get('sort_by') or 'match',
+    argv = ['--count', str(int(form.get('count') or 8)), '--sort-by', form.get('sort_by') or 'match',
             '--allow-profile-transfer', *provider_args()]
     if form.get('from_date'):
         argv += ['--from-date', form['from_date']]
@@ -200,7 +312,9 @@ def recommendation(run_id):
     path = RECOMMEND_ROOT / Path(run_id).name / 'recommendations.json'
     if not path.exists():
         raise ValueError('没有这份匹配结果')
-    return json.loads(path.read_text(encoding='utf-8'))
+    report = json.loads(path.read_text(encoding='utf-8'))
+    tag_items((report.get('recommendations') or []) + (report.get('pending_verification') or []))
+    return report
 
 
 # ---------- 3. 岗位详细信息 ----------
@@ -219,6 +333,29 @@ def relevance_path(url):
     return RELEVANCE_ROOT / (hashlib.sha256(canonical_url(url).encode()).hexdigest()[:16] + '.json')
 
 
+ANALYSIS_ROOT = ROOT / 'outputs/applications'
+
+
+def analysis_dir_for(url, root=ANALYSIS_ROOT):
+    """没有 ES 申请记录（如已删除）时，按 selected_job.json 里的岗位链接找最近一次四角色分析的目录。"""
+    key = canonical_url(url)
+    for folder in sorted(Path(root).glob('*/'), reverse=True):  # 目录名以时间开头，新的在前
+        try:
+            job = json.loads((folder / 'selected_job.json').read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        if job.get('url') and canonical_url(job['url']) == key:
+            return str(folder)
+    return None
+
+
+def delete_application(app_id, running_tasks=()):
+    """删除 ES 申请并把其余申请重新编号；有 ES 相关的后台任务在运行时拒绝（任务里记着旧编号）。"""
+    if running_tasks:
+        raise ValueError(f'「{running_tasks[0].title}」仍在运行，结束后再删除申请')
+    return apps.delete_and_renumber(app_id, (SNAPSHOT_ROOT, es_review.REVIEW_ROOT), DEFAULT_DB)
+
+
 def job_detail(url):
     jobs = find_jobs(url, default_databases())
     if len(jobs) != 1:
@@ -226,7 +363,7 @@ def job_detail(url):
     job = jobs[0]
     app = apps.find_application(job['url'], DEFAULT_DB)
     analysis = None
-    run_dir = apps.latest_run_dir(app['id'], DEFAULT_DB) if app else None
+    run_dir = (apps.latest_run_dir(app['id'], DEFAULT_DB) if app else None) or analysis_dir_for(job['url'])
     if run_dir and Path(run_dir).exists():
         folder = Path(run_dir)
         report = folder / 'report.md'
@@ -237,8 +374,15 @@ def job_detail(url):
                     'error': context.get('error')}
     path = relevance_path(job['url'])
     relevance = json.loads(path.read_text(encoding='utf-8')) if path.exists() else None
-    fields = {k: job.get(k) for k in SUMMARY_KEYS + ('full_jd', 'job_content', 'requirements')}
-    return {'job': fields, 'application': app, 'analysis': analysis, 'relevance': relevance}
+    fields = {k: job.get(k) for k in SUMMARY_KEYS + ('full_jd', 'job_content', 'requirements', 'platform')}
+    from career.jobs.job_database import duplicate_key
+    from career.jobs.recommend_jobs import load_jobs
+    key = duplicate_key(job)
+    also_on = [{'url': j['url'], 'platform': j.get('platform'), 'title': j.get('title')}
+               for j in load_jobs(default_databases()) if j['url'] != job['url'] and duplicate_key(j) == key]
+    from career.jobs import targeting
+    return {'job': fields, 'application': app, 'analysis': analysis, 'relevance': relevance, 'also_on': also_on,
+            'targeting': targeting.summary(job), 'steps': categories.selection_steps(job), **job_tags([job])[0]}
 
 
 def job_dates(url):
@@ -268,7 +412,7 @@ def relevance(url):
         print('⚠ 规则检查：' + reason)
     client_ctx, config = model_session()
     with client_ctx as client:
-        result = evaluate([job], profile, today, client, config)[0]
+        result = evaluate([job], profile, today, client, config, highlights=True)[0]
     report = dict(result, rule_exclusions=reasons, source_warnings=warnings, weights=WEIGHTS, as_of=str(today),
                   profile_version=profile.get('version'), title=job['title'], company=job.get('company'),
                   created_at=datetime.now(JST).isoformat(timespec='seconds'))
@@ -276,6 +420,28 @@ def relevance(url):
     pm.write_json(path, report)
     print(f"相关性：{report['score']}/100（{report['eligibility']}）；已保存")
     return 0
+
+
+def analyze_all(url, analyze=None, assess=None):
+    """一键分析：四角色岗位分析（只发送 JD）→ 与我的相关性（发送已确认的个人事实）。
+    一项失败时照常做另一项；返回 0 表示两项都完成。"""
+    from career.analysis import prepare_application
+    analyze = analyze or (lambda: prepare_application.main([url, '--run', *provider_args()]))
+    assess = assess or (lambda: relevance(url))
+    failed = []
+    for n, (name, step) in enumerate((('岗位分析', analyze), ('与我的相关性', assess)), 1):
+        print(f'== {n}/2 {name}', flush=True)
+        try:
+            code = step()
+        except SystemExit as error:  # argparse 等以退出码结束
+            code = error.code
+        except Exception as error:
+            print(f'{name}出错：{type(error).__name__}：{error}', flush=True)
+            code = 1
+        if code:
+            failed.append(name)
+    print('两项都已完成' if not failed else f"未完成：{'、'.join(failed)}（另一项的结果已保存）")
+    return 2 if failed else 0
 
 
 # ---------- 4. ES ----------
@@ -292,7 +458,10 @@ def application_detail(app_id):
     review = None
     if version:
         answers = {a['question_id']: a for a in version['answers']}
+        answered = {a['question_id'] for a in version['answers']}
         review = {'version': version['version'], 'source': version['source'], 'note': version.get('note'),
+                  # 截图读取的题目没有输入框信息，不能自动填写
+                  'fillable': all(q.get('locator') for q in version['questions'] if q['question_id'] in answered),
                   'problems': apps.blocking_problems(version['answers']),
                   'questions': [dict({k: q.get(k) for k in ('question_id', 'text', 'help', 'required', 'min_length',
                                                            'max_length', 'unit', 'skipped_reason', 'page_index')},
@@ -301,7 +470,9 @@ def application_detail(app_id):
                 {'key': k, 'label': label, 'done': done, 'detail': detail} for k, label, done, detail in flow.step_marks(p)],
             'next': step if isinstance(step, str) else None, 'stop': step[1] if isinstance(step, tuple) else None,
             'stale_snapshot': p['stale_snapshot'], 'snapshots': [Path(s).name for s in p['snapshots']],
-            'review': review, 'events': history['events'][-30:]}
+            'review': review, 'events': history['events'][-30:],
+            # 「调整AI写法」可选的写法
+            'styles': [{'key': k, 'label': label, 'rule': rule} for k, (label, rule) in es_review.STYLES.items()]}
 
 
 def create_application(ref):
@@ -318,10 +489,107 @@ def es_check(app_id):
     return 0
 
 
-def es_draft(app_id):
+def job_screenshot_read(images):
+    """后台任务：岗位页面截图 → 粘贴导入表单的候选内容（不保存）。截图在结束后删除。"""
+    from career.jobs import job_screenshot
+    try:
+        print(f'正在从 {len(images)} 张截图中读取岗位信息……', flush=True)
+        client_ctx, config = model_session()
+        with client_ctx as client:
+            result = job_screenshot.read(client, config, images)
+    finally:
+        for image in images:
+            Path(image).unlink(missing_ok=True)
+    jobs = result['jobs']
+    if len(jobs) == 1:
+        job = jobs[0]
+        print(f"读取完成：{job['company'] or '企业名未识别'}「{job['title'] or '岗位名未识别'}」，正文 {len(job['text'])} 字。"
+              '已填入粘贴导入表单，请核对后按「导入」。')
+    else:
+        print(f'读取完成：截图中有 {len(jobs)} 个岗位' + ('。已列在批量核对表中，请核对后按「全部导入」。' if jobs else '。'))
+    return result
+
+
+def import_batch_enriched(jobs):
+    """后台任务：用模型整理要项（含企业名和去掉导航后的正文），然后一起导入（写成一条提取记录）。
+    企业名留空的岗位由模型从正文读取；仍读不出的岗位不导入，并在控制台列出。"""
+    from career.jobs import job_enrich, job_split as js, run_jobs
+    for job in jobs:
+        run_jobs.check_manual(dict(job, company=job.get('company') or '（待读取）'), js.MIN_TEXT)  # 不合格时不调用模型
     client_ctx, config = model_session()
     with client_ctx as client:
-        es_review.draft(app_id, client, config, DEFAULT_DB)
+        extras, failures = job_enrich.enrich(jobs, client, config, log=lambda m: print(m, flush=True))
+    keep = [i for i, (job, extra) in enumerate(zip(jobs, extras)) if job.get('company') or extra.get('company')]
+    for i in sorted(set(range(len(jobs))) - set(keep)):
+        print(f"未导入：「{jobs[i].get('title')}」正文里没有读到企业名，请手动填写后再导入")
+    records = run_jobs.import_manual_many([jobs[i] for i in keep], master_db=DEFAULT_DB, min_text=js.MIN_TEXT,
+                                          extras=[extras[i] for i in keep]) if keep else []
+    for i in keep:
+        print(f"- {jobs[i].get('company') or extras[i].get('company')}「{jobs[i]['title']}」：{job_enrich.summary(extras[i])}")
+    print(f'已导入 {len(records)} 个岗位（提取记录中为一条）' + (f'；{len(failures)} 个岗位整理要项失败' if failures else '')
+          + (f'；{len(jobs) - len(keep)} 个岗位缺企业名未导入' if len(keep) < len(jobs) else ''))
+    for line in failures:
+        print('  整理失败：' + line)
+    return {'count': len(records), 'jobs': [{'url': r['url'], 'title': r['title']} for r in records], 'failures': failures,
+            'skipped': [jobs[i].get('title') for i in range(len(jobs)) if i not in keep]}
+
+
+def job_split(text, platform, source_url=''):
+    """后台任务：粘贴的多个岗位文字 → 按岗位拆开（不保存）。"""
+    from career.jobs import job_split as js
+    print(f'正在按岗位拆分 {len(text)} 字的文字……', flush=True)
+    client_ctx, config = model_session()
+    with client_ctx as client:
+        result = js.split(client, config, text, platform, source_url)
+    print(f"拆分完成：{len(result['jobs'])} 个岗位。已列在批量核对表中，请核对企业名、岗位名和链接后按「全部导入」。")
+    return result
+
+
+def es_screenshot_read(app_id, images):
+    """后台任务：ES 截图 → 候选题目（不保存）。截图在结束后删除。"""
+    from career.es import es_screenshot
+    apps.get_application(app_id, DEFAULT_DB)
+    try:
+        print(f'正在从 {len(images)} 张截图中读取 ES 题目……', flush=True)
+        client_ctx, config = model_session()
+        with client_ctx as client:
+            result = es_screenshot.read(client, config, images)
+    finally:
+        for image in images:
+            Path(image).unlink(missing_ok=True)
+    print(f"识别到 {len(result['questions'])} 道题。请在页面上核对、修改后保存。")
+    return result
+
+
+def assist_chat(messages, app_id=None, images=(), job_url=None):
+    """侧栏的 AI 询问；app_id 给出时附带当前申请的岗位、题目和回答，job_url 给出时附带该岗位和 JD。
+    images 为临时图片，结束后删除。"""
+    from career.es import assistant
+    try:
+        context = (assistant.es_context(app_id, DEFAULT_DB) if app_id
+                   else assistant.job_context(job_url) if job_url else None)
+        client_ctx, config = model_session()
+        with client_ctx as client:
+            return assistant.chat(client, config, messages, context, images)
+    finally:
+        for image in images:
+            Path(image).unlink(missing_ok=True)
+
+
+def assist_translate(text, source, target):
+    from career.es import assistant
+    if not (text or '').strip():
+        return ''
+    client_ctx, config = model_session()
+    with client_ctx as client:
+        return assistant.translate(client, config, text, source, target)
+
+
+def es_draft(app_id, style=None):
+    es_review.style_text(style)  # 先校验写法，再启动模型
+    client_ctx, config = model_session()
+    with client_ctx as client:
+        es_review.draft(app_id, client, config, DEFAULT_DB, style=style)
     print('起草完成：请在审核区逐题检查。')
     return 0
 
@@ -376,7 +644,28 @@ def profile_view():
     profile = pm.initialize()
     return {'profile': {k: profile.get(k) for k in ('version', 'updated_at', 'facts', 'preferences', 'open_questions')},
             'sources': [{'source_name': s.get('source_name'), 'created_at': s.get('created_at')} for s in profile.get('sources', [])],
-            'audit': pm.audit(profile), 'hash': pm.digest(profile), 'labels': PREFERENCE_LABELS}
+            'audit': pm.audit(profile), 'hash': pm.digest(profile), 'labels': PREFERENCE_LABELS,
+            'pending': pending_proposals(profile)}
+
+
+def pending_proposals(profile):
+    """保存着、还没确认的档案变更（新的在前）；档案在生成后又变化过的标记 stale，需要重新生成。"""
+    items = []
+    for path in sorted((pm.ROOT / 'pending').glob('*.json'), key=lambda x: x.stat().st_mtime, reverse=True):
+        try:
+            data = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        items.append({'pending': path.name, 'source_name': data.get('source_name'), 'created_at': data.get('created_at'),
+                      'changes': data.get('changes'), 'stale': data.get('base_hash') != pm.digest(profile)})
+    return items
+
+
+def profile_discard(pending_name):
+    path = pm.ROOT / 'pending' / Path(pending_name).name
+    if not path.exists():
+        raise ValueError('预览不存在或已处理')
+    path.unlink()
 
 
 def save_upload(name, data):
@@ -428,7 +717,7 @@ def save_image(name, data):
     """截图临时存放在仓库外的私有目录；调用方用完后删除。"""
     suffix = Path(name or '').suffix.lower()
     if suffix not in ('.png', '.jpg', '.jpeg', '.webp'):
-        raise ValueError('截图请上传 PNG、JPEG 或 WebP 图片')
+        raise ValueError('图片请上传 PNG、JPEG 或 WebP 格式')
     if len(data) > 20 * 1024 * 1024:
         raise ValueError('图片超过 20MB')
     UPLOAD_ROOT.mkdir(parents=True, exist_ok=True)
@@ -437,6 +726,25 @@ def save_image(name, data):
     with os.fdopen(fd, 'wb') as out:
         out.write(data)
     return Path(tmp)
+
+
+def decode_images(images):
+    """网页传来的 base64 图片（{name, data}）→ 私有目录里的临时文件；任一张失败时删掉已写入的。"""
+    import base64
+    import binascii
+    paths = []
+    try:
+        for image in images:
+            try:
+                data = base64.b64decode(image.data.split(',', 1)[-1], validate=True)
+            except (binascii.Error, ValueError):
+                raise ValueError(f'图片 {image.name} 无法读取') from None
+            paths.append(save_image(image.name, data))
+    except Exception:
+        for path in paths:
+            path.unlink(missing_ok=True)
+        raise
+    return paths
 
 
 def schedule_import(text=None, url=None, image=None):
@@ -461,3 +769,60 @@ def schedule_import(text=None, url=None, image=None):
     print(f'识别到 {len(candidates)} 条日程' + (f'，舍弃 {len(dropped)} 条：' + '；'.join(dropped) if dropped else '') +
           '。请在页面上核对后添加。')
     return {'candidates': candidates, 'dropped': dropped, 'source': '截图' if image else ('链接' if url else '邮件文字')}
+
+
+# ---------- 站内搜索（网页上方的搜索栏） ----------
+
+SEARCH_LIMIT = 50
+
+
+def _terms(query):
+    terms = [t.casefold() for t in re.split(r'\s+', (query or '').strip()) if t]
+    if not terms:
+        raise ValueError('请输入要搜索的内容')
+    return terms
+
+
+def _hits(terms, fields):
+    """fields：{名称: 文字}。全部词都出现时返回出现的字段名列表，否则 None。"""
+    texts = {name: str(value or '').casefold() for name, value in fields.items()}
+    if not all(any(t in text for text in texts.values()) for t in terms):
+        return None
+    return [name for name, text in texts.items() if any(t in text for t in terms)]
+
+
+def _snippet(text, terms, width=40):
+    text = str(text or '')
+    low = text.casefold()
+    pos = min((p for t in terms if (p := low.find(t)) >= 0), default=-1)
+    if pos < 0:
+        return None
+    start = max(0, pos - width)
+    return ('…' if start else '') + text[start:pos + width * 2].replace('\n', ' ').strip() + '…'
+
+
+def site_search(query):
+    """在岗位库、ES 申请、求职记录和日程中搜索；空格分隔的多个词须全部出现。"""
+    from career.jobs import schedule
+    from career.jobs import submissions as subs
+    from career.jobs.recommend_jobs import load_jobs
+    terms = _terms(query)
+    jobs = []
+    for job in load_jobs(default_databases()):
+        where = _hits(terms, {'岗位名': job.get('title'), '企业': job.get('company'), '职种': job.get('职种'), '业界': job.get('业界'),
+                              '地点': job.get('location'), '正文': job.get('full_jd') or job.get('job_content')})
+        if where is not None:
+            jobs.append((not ({'岗位名', '企业'} & set(where)), job, where))
+    jobs.sort(key=lambda x: (x[0], -(len(x[2]))))
+    full = [j for _, j, _ in jobs[:SEARCH_LIMIT]]
+    job_items = [dict({k: j.get(k) for k in SUMMARY_KEYS}, matched_in=where,
+                      snippet=_snippet(j.get('full_jd') or j.get('job_content'), terms) if where == ['正文'] else None, **tags)
+                 for (_, j, where), tags in zip(jobs[:SEARCH_LIMIT], job_tags(full))]
+    applications = [a for a in (apps.list_applications(path=DEFAULT_DB) if Path(DEFAULT_DB).exists() else [])
+                    if _hits(terms, {'企业': a.get('company'), '岗位名': a.get('title')}) is not None]
+    records = [r for r in subs.list_submissions(DEFAULT_DB)
+               if _hits(terms, {'企业': r.get('company'), '岗位名': r.get('title'), '备注': r.get('note')}) is not None]
+    events = [e for e in schedule.between('0000-01-01', '9999-12-31', DEFAULT_DB)
+              if _hits(terms, {'企业': e.get('company'), '类型': e.get('kind'), '地点': e.get('location'), '备注': e.get('note')}) is not None]
+    return {'query': query.strip(), 'jobs': job_items, 'job_count': len(jobs), 'applications': applications[:SEARCH_LIMIT],
+            'records': records[:SEARCH_LIMIT], 'events': events[-SEARCH_LIMIT:]}

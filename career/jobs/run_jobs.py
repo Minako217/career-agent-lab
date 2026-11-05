@@ -14,7 +14,8 @@ from zoneinfo import ZoneInfo
 from career.jobs.job_collection.pages import Browser, listing, parse
 from career.jobs.job_collection.rules import normalize, REVIEW_FIELDS, REVIEW
 from career.jobs.web_jd import fetch_page
-from career.jobs.job_database import COLUMNS, DEFAULT_DB, sync_database
+from career.jobs.job_database import COLUMNS, DEFAULT_DB, canonical_url, sync_database
+from career.jobs import sources
 
 from career.core.paths import ROOT
 
@@ -59,7 +60,9 @@ def run(url, output, limit=None, delay=1, config=None, snapshot=None, reviews=No
             jobs = manifest['jobs']
             url = manifest['list_url']
             html = (snapshot/'sources/list.html').read_text()
-        else: jobs, html = listing(url,browser,config)
+        else: jobs, html = listing(url,browser,dict(config or {},max_corps=limit) if limit else config)  # 有上限时少读企业页
+        source_site = sources.for_url(url)
+        if source_site: delay = max(delay, source_site.DELAY)  # 平台规定的最小请求间隔
         selected = jobs[:limit] if limit else jobs
         (output/'sources/list.html').write_text(html,encoding='utf-8')
         save_json(output/'manifest.json',dict(list_url=url,jobs=jobs,selected_count=len(selected),
@@ -69,29 +72,37 @@ def run(url, output, limit=None, delay=1, config=None, snapshot=None, reviews=No
             db.execute('CREATE TABLE extraction_evidence (id INTEGER PRIMARY KEY, evidence_json TEXT)')
             db.execute('CREATE INDEX jobs_imported_at ON jobs(imported_at)')
             for i, job in enumerate(selected,1):
-                if i>1 and not snapshot: time.sleep(delay)
+                if i>1 and not snapshot and not job.get('_record'): time.sleep(delay)
                 key = hashlib.sha256(job['url'].encode()).hexdigest()[:16]
                 record = dict(id=i,url=job['url'],title=job.get('title'),company=job.get('company'),source_key=key,
                               fetched_at=datetime.now(ZoneInfo('Asia/Tokyo')).isoformat())
                 evidence = {}
                 try:
-                    if snapshot:
-                        page = dict(html_bytes=(snapshot/'sources'/f'{key}.html').read_bytes(),
-                                    metadata=json.loads((snapshot/'sources'/f'{key}.json').read_text()))
+                    if job.get('_record'):
+                        # 列表阶段已从课程卡片整理出完整记录（キャリタス就活），不再请求详情页
+                        parsed, source = dict(job['_record']), {}
+                        md = '# '+parsed['title']+'\n\n'+parsed['full_jd']
+                        save_json(output/'sources'/f'{key}.json',dict(final_url=job['url'],method='listing card'))
+                        record.update(parsed,final_url=job['url'])
                     else:
-                        try: page = fetch_page(job['url'])
-                        except Exception: page = browser.fetch(job['url'])
-                    (output/'sources'/f'{key}.html').write_bytes(page['html_bytes'])
-                    save_json(output/'sources'/f'{key}.json',page['metadata'])
-                    try: parsed, md, source = parse(page['html_bytes'],page['metadata']['final_url'],config)
-                    except ValueError:
-                        if snapshot: raise
-                        page = browser.fetch(job['url'])
+                        if snapshot:
+                            page = dict(html_bytes=(snapshot/'sources'/f'{key}.html').read_bytes(),
+                                        metadata=json.loads((snapshot/'sources'/f'{key}.json').read_text()))
+                        else:
+                            try: page = fetch_page(job['url'])
+                            except Exception: page = browser.fetch(job['url'])
                         (output/'sources'/f'{key}.html').write_bytes(page['html_bytes'])
                         save_json(output/'sources'/f'{key}.json',page['metadata'])
-                        parsed, md, source = parse(page['html_bytes'],page['metadata']['final_url'],config)
-                    record.update(parsed,final_url=page['metadata']['final_url'])
-                    record['fetched_at'] = page['metadata'].get('fetched_at',record['fetched_at'])
+                        try: parsed, md, source = parse(page['html_bytes'],page['metadata']['final_url'],config)
+                        except ValueError:
+                            if snapshot: raise
+                            page = browser.fetch(job['url'])
+                            (output/'sources'/f'{key}.html').write_bytes(page['html_bytes'])
+                            save_json(output/'sources'/f'{key}.json',page['metadata'])
+                            parsed, md, source = parse(page['html_bytes'],page['metadata']['final_url'],config)
+                        record.update(parsed,final_url=page['metadata']['final_url'])
+                        record['fetched_at'] = page['metadata'].get('fetched_at',record['fetched_at'])
+                    record['platform'] = sources.platform_of(job['url'])
                     record,evidence = normalize(record,source,job['url'],reviews)
                     record['markdown_path'] = f'jd/{i:03d}_{key}.md'
                     md += '\n\n## 整理结果与来源\n\n'+f"- 来源：{record['url']}\n- 原页面采集时间：{record['fetched_at']}\n"
@@ -138,6 +149,75 @@ def run(url, output, limit=None, delay=1, config=None, snapshot=None, reviews=No
         summary['excel']='jobs.xlsx'
         save_json(output/'summary.json',summary)
     return summary
+
+
+MANUAL_PLATFORMS = ('アカリク', 'LabBase就職', 'OfferBox', 'TECH OFFER', 'ONE CAREER', 'paiza新卒', '企业官网', '其他')
+
+
+def import_manual(platform, url, company, title, text, output_root=ROOT/'outputs/job-collection', master_db=DEFAULT_DB):
+    """粘贴导入：本人从需要登录或禁止抓取的平台（OfferBox、LabBase 等）复制的岗位文字，整理成一条岗位存入总库。
+
+    链接只保存不访问（「企业官网」由调用方决定是否读取）。与采集相同地写成一个批次，在提取记录中可查看和删除。"""
+    return import_manual_many([dict(platform=platform,url=url,company=company,title=title,text=text)],
+                              output_root=output_root,master_db=master_db)[0]
+
+
+def check_manual(item, min_text=30):
+    """一条粘贴导入的岗位 → 校验并整理后的 {platform, url, company, title, text}。"""
+    platform=item.get('platform')
+    if platform not in MANUAL_PLATFORMS: raise ValueError('平台须为：'+' / '.join(MANUAL_PLATFORMS))
+    url=canonical_url(item.get('url'))  # 必填：用于去重、回看原页面和投递记录
+    company,title,text=(item.get('company') or '').strip(),(item.get('title') or '').strip(),(item.get('text') or '').strip()
+    if not company or not title: raise ValueError('请填写企业名和岗位名')
+    if len(text)<min_text: raise ValueError(f'请粘贴岗位页面的正文（至少 {min_text} 字）')
+    return dict(platform=platform,url=url,company=company,title=title,text=text)
+
+
+def import_manual_many(items, output_root=ROOT/'outputs/job-collection', master_db=DEFAULT_DB, min_text=30, extras=None):
+    """粘贴导入多条岗位，写成一个批次（提取记录中为一条）。items 先全部校验，任一条不合格则都不导入。
+    extras：与 items 同序、模型整理出的要项（job_enrich），填进与自动采集相同的字段。"""
+    items=[check_manual(dict(item,**{k:v for k,v in (extra or {}).items() if k=='text' or (k=='company' and not item.get('company'))}),min_text)
+           for item,extra in zip(items,extras or [{}]*len(items))]
+    if not items: raise ValueError('没有要导入的岗位')
+    if len({i['url'] for i in items})<len(items): raise ValueError('有两个岗位的链接相同，请修改其中一个')
+    output=Path(output_root)/datetime.now(ZoneInfo('Asia/Tokyo')).strftime('manual_%Y%m%d_%H%M%S_%f')
+    (output/'jd').mkdir(parents=True)
+    records=[]
+    for n,(item,extra) in enumerate(zip(items,extras or [{}]*len(items)),1):
+        url,platform,company,title,text=item['url'],item['platform'],item['company'],item['title'],item['text']
+        key=hashlib.sha256(url.encode()).hexdigest()[:16]
+        stamp=datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='microseconds')
+        record=dict(id=n,url=url,final_url=url,title=title,company=company,full_jd=text,job_content=text,requirements='',
+                    links=[dict(url=url,label=platform+' 页面（本人粘贴）',kind='招聘平台页面')],schedules=extra.get('schedules') or [],
+                    source_key=key,fetched_at=stamp,platform=platform)
+        for field in ('recruitment_type','target_year'):
+            if extra.get(field): record[field]=extra[field]
+        if extra.get('location'): record['_structured_location']=extra['location']  # 正文里找不到勤務地小节时使用
+        source={k:v for k,v in (('industry',extra.get('industry')),('occupationalCategory',extra.get('occupation'))) if v}
+        record,evidence=normalize(record,source,url)
+        record.pop('_structured_location',None)
+        record['markdown_path']=f'jd/{n:03d}_{key}.md'
+        (output/record['markdown_path']).write_text(f'# {title}\n\n{text}\n\n- 来源：{url}（{platform}，本人粘贴）\n',encoding='utf-8')
+        record['imported_at']=stamp
+        records.append((record,evidence))
+    with closing(sqlite3.connect(output/'jobs.sqlite3')) as db:
+        db.execute('CREATE TABLE jobs ('+','.join('"'+c+'" '+('INTEGER PRIMARY KEY' if c=='id' else 'TEXT') for c in COLUMNS)+')')
+        db.execute('CREATE TABLE extraction_evidence (id INTEGER PRIMARY KEY, evidence_json TEXT)')
+        for record,evidence in records:
+            db.execute('INSERT INTO jobs VALUES ('+','.join('?' for _ in COLUMNS)+')',
+                       [json.dumps(record[c],ensure_ascii=False) if isinstance(record.get(c),(list,dict)) else record.get(c) for c in COLUMNS])
+            db.execute('INSERT INTO extraction_evidence VALUES (?,?)',(record['id'],json.dumps(evidence,ensure_ascii=False)))
+        db.commit()
+    platforms=sorted({r['platform'] for r,_ in records})
+    save_json(output/'manifest.json',dict(list_url=f"手动导入：{'、'.join(platforms)}",
+                                          jobs=[dict(url=r['url'],title=r['title']) for r,_ in records],
+                                          selected_count=len(records),discovered_count=len(records)))
+    summary=dict(total=len(records),success=len(records),failed=0,
+                 needs_review=sum(bool(r.get('review_fields')) for r,_ in records),excel='未生成')
+    save_json(output/'summary.json',summary)
+    summary['master_sync']=sync_database(output/'jobs.sqlite3',master_db)
+    save_json(output/'summary.json',summary)
+    return [r for r,_ in records]
 
 
 def main(argv=None):

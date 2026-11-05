@@ -20,7 +20,8 @@ class RecommendationFilterTests(unittest.TestCase):
                 db.execute('INSERT INTO jobs VALUES (?,?,?,?,?,?,?,?,?,?)',(i,'https://example.test/'+url,'AI開発','测试公司',place,'AI エージェント Python','Python開発経験歓迎 AI エージェント','本选考','2026-10-28T'+stamp+':00+09:00','[]'))
             db.commit()
         self.args=['--db',str(self.db),'--from-time','2026-10-28 17:00','--to-time','2026-10-28 18:00',
-                   '--location','東京','--selection','本选考','--content-keyword','ai agent','--count','5']
+                   '--location','東京','--selection','本选考','--content-keyword','ai agent','--count','5',
+                   '--facts-db',str(self.root/'master.sqlite3')]
 
     def tearDown(self): self.tmp.cleanup()
 
@@ -45,9 +46,10 @@ class RecommendationFilterTests(unittest.TestCase):
         self.assertEqual(len(calls),1)
         self.assertEqual(calls[0]['location'],'東京')
         report=json.loads(next((self.root/'out').glob('*/recommendations.json')).read_text())
-        self.assertEqual(len(report['recommendations']),1)
+        # 岗位没写应聘年度：不与资格明确的混排，列入待核实组
+        self.assertEqual((len(report['recommendations']),len(report['pending_verification'])),(0,1))
         self.assertEqual(report['search_scope']['filters']['location'],['東京'])
-        self.assertEqual(report['recommendations'][0]['keyword_matches'][0]['matched_text'],'AI エージェント')
+        self.assertEqual(report['pending_verification'][0]['keyword_matches'][0]['matched_text'],'AI エージェント')
 
     def test_empty_range_does_not_call_model_or_require_transfer(self):
         with patch('career.jobs.recommend_jobs.initialize',return_value=profile()),patch('career.core.llm.create_client') as client,redirect_stdout(io.StringIO()):

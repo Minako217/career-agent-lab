@@ -1,9 +1,9 @@
-"""通用：模型后端、默认邮箱、后台任务。"""
+"""通用：模型后端、默认邮箱、后台任务、企业规模。"""
 
 from fastapi import APIRouter
 
 from career.web import services as svc
-from career.web.api.common import TASKS, Form
+from career.web.api.common import TASKS, Form, OptionalStr, task_view
 
 router = APIRouter(prefix='/api', tags=['通用'])
 
@@ -20,6 +20,11 @@ class MailBody(Form):
 
 class AnswerBody(Form):
     answer: str = ''
+
+
+class CompanySizeBody(Form):
+    company: str
+    size: OptionalStr = None  # 空 = 清除手动指定
 
 
 @router.get('/settings', summary='当前模型后端')
@@ -65,3 +70,25 @@ def answer_task(task_id: int, body: AnswerBody):
 def cancel_task(task_id: int):
     TASKS.get(task_id).cancel()
     return {'ok': True}
+
+
+@router.get('/search', summary='站内搜索：岗位库、ES 申请、求职记录、日程')
+def search(q: str = ''):
+    return svc.site_search(q)
+
+
+@router.get('/company-size', summary='企业规模的选项')
+def company_size_options():
+    from career.jobs import company_size
+    return {'sizes': [{'size': k, 'note': v} for k, v in company_size.SIZE_NOTES.items()]}
+
+
+@router.post('/company-size', summary='手动指定企业规模（size 为空时清除）')
+def set_company_size(body: CompanySizeBody):
+    from career.jobs import company_size
+    return {'item': company_size.set_manual(body.company, body.size, svc.DEFAULT_DB)}
+
+
+@router.post('/company-size/estimate', summary='用模型推测还没有规模的企业（后台任务；只发送企业名和岗位文字）')
+def estimate_company_size():
+    return task_view(TASKS.start('company-size', '判断企业规模', svc.estimate_company_sizes, exclusive='company-size'))

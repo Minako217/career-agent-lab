@@ -39,6 +39,9 @@ def clean(node):
 
 
 def parse(html, url, config=None):
+    from career.jobs import sources
+    if (source := sources.for_url(url)):
+        return source.parse(html, url)
     config = config or {}
     soup = BeautifulSoup(html, 'html.parser')
     if is_gaishi(url):
@@ -140,7 +143,9 @@ class Browser:
 
 
 def listing(url, browser, config=None):
+    from career.jobs import sources
     if is_gaishi(url): return load_list(url)
+    if (source := sources.for_url(url)): return source.listing(url, max_corps=(config or {}).get('max_corps') or source.MAX_CORPS)
     page = browser.fetch(url)
     jobs = discover(page['html_bytes'],page['metadata']['final_url'],config)
     if not jobs:

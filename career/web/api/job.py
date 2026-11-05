@@ -43,3 +43,10 @@ def relevance(body: RelevanceBody):
     require_consent(body.consent, '相关性评估会把已确认的个人事实发送给模型；请先勾选同意')
     url = body.url
     return task_view(TASKS.start('relevance', '与我的相关性', lambda: svc.relevance(url), ref=url))
+
+
+@router.post('/job/analyze-all', summary='一键分析：岗位分析 + 与我的相关性（后台任务，需同意）')
+def analyze_all(body: RelevanceBody):
+    require_consent(body.consent, '相关性评估会把已确认的个人事实发送给模型；请先勾选同意')
+    url = body.url
+    return task_view(TASKS.start('analyze', '岗位分析与相关性', lambda: svc.analyze_all(url), ref=url))

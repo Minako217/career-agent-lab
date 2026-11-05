@@ -17,12 +17,12 @@ def profile():
 
 
 def job(i=1):
-    return {'url':f'https://example.test/{i}','title':'Pythonエンジニア','company':'测试公司','职种':'开发',
+    return {'url':f'https://example.test/{i}','title':f'Pythonエンジニア（募集{i}）','company':'测试公司','职种':'开发','target_year':'28卒',
             'full_jd':'Python開発経験歓迎','database':'fixture','选考性质':'本选考','schedules':[{'entryEnd':'2026-12-01'}]}
 
 
 def evaluation(j,score=20):
-    return {'url':j['url'],'eligibility':'conditional','scores':{'role':score,'skills':20,'experience':10,'practical':10},
+    return {'url':j['url'],'eligibility':'conditional','scores':{'fit':score,'barrier':10,'prep':10,'dev':10,'place':10},
             'matches':[{'reason':'有Python项目经历','fact_ids':['F1'],'job_quote':'Python開発経験歓迎'}],
             'gaps':[],'uncertainties':['签证支持待核实']}
 
@@ -78,6 +78,15 @@ class RecommendationTests(unittest.TestCase):
         self.assertEqual(result['evaluated_count'],8)
         self.assertEqual(len(result['recommendations']),5)
         self.assertEqual(result['recommendations'][0]['url'],'https://example.test/7')
+    def test_max_evaluate_keeps_newest_and_dedupes_first(self):
+        jobs=[dict(job(i),filter_time=f'2026-11-0{i+1}T09:00:00+09:00') for i in range(4)]
+        jobs.append(dict(job(3),url='https://other.test/3',platform='マイナビ2028'))  # 同企业同岗位：只评估一次
+        seen=[]
+        def evaluator(batch,p,d):
+            seen.extend(j['url'] for j in batch); return [evaluation(j) for j in batch]
+        r=recommend(jobs,profile(),date(2026,10,28),evaluator,max_evaluate=2)
+        self.assertEqual(len(seen),2); self.assertEqual(r['capped_count'],2); self.assertEqual(r['merged_duplicates'],1)
+        self.assertIn('https://example.test/2',seen)
     def test_not_enough_jobs_not_padded(self):
         r=recommend([job()],profile(),date(2026,10,28),lambda batch,p,d:[evaluation(j) for j in batch])
         self.assertEqual(len(r['recommendations']),1)
@@ -95,6 +104,38 @@ class RecommendationTests(unittest.TestCase):
         with self.assertRaises(ValueError): validate_evaluations([e],[job()],profile()['facts'])
         r=recommend([job()],profile(),date(2026,10,28),lambda batch,p,d:[e])
         self.assertFalse(r['complete']); self.assertEqual(len(r['recommendations']),0)
+    def test_es_highlights_only_for_relevance(self):
+        import json
+        from types import SimpleNamespace
+        from career.jobs.recommend_jobs import evaluate, clean_highlights, current_facts
+        j=job(); out=evaluation(j)
+        out['es_highlights']=[{'point':'Python推荐系统经验→可直接参与贵社AI功能开发','fact_ids':['F1']},
+                              {'point':'x'*51,'fact_ids':['F1']},{'point':'没有依据','fact_ids':['F999']},
+                              {'point':'只有偏好','fact_ids':['PREF']}]
+        class Client:
+            def request(self, prompt, **options):
+                self.prompt, self.schema = prompt, options['schema']
+                return SimpleNamespace(output_text=json.dumps({'evaluations':[json.loads(json.dumps(out))]}))
+        client=Client()
+        [r]=evaluate([j],profile(),date(2026,10,28),client,{'provider':'codex'},highlights=True)
+        self.assertEqual([h['point'] for h in r['es_highlights']],['Python推荐系统经验→可直接参与贵社AI功能开发'])
+        self.assertIn('es_highlights',client.prompt); self.assertIn('es_highlights',json.dumps(client.schema))
+        plain=dict(out); plain.pop('es_highlights')
+        out.clear(); out.update(plain)
+        [r]=evaluate([j],profile(),date(2026,10,28),client,{'provider':'codex'})
+        self.assertNotIn('es_highlights',client.prompt); self.assertNotIn('es_highlights',r)
+        facts=current_facts(profile(),date(2026,10,28))
+        self.assertEqual(len(clean_highlights([{'point':f'重点{i}','fact_ids':['F1']} for i in range(5)],facts)),3)
+        self.assertEqual(clean_highlights(None,facts),[])
+    def test_unknown_fact_ids_dropped_not_fatal(self):
+        j=job(); e=evaluation(j)
+        e['matches']=[{'reason':'有Python项目经历','fact_ids':['F1','F999'],'job_quote':'Python開発経験歓迎'},
+                      {'reason':'地点符合希望','fact_ids':['PREF'],'job_quote':'Python開発経験歓迎'},
+                      {'reason':'编造的依据','fact_ids':['F999'],'job_quote':'Python開発経験歓迎'}]
+        result=validate_evaluations([e],[j],profile()['facts'])[0]
+        self.assertEqual([m['fact_ids'] for m in result['matches']],[['F1'],['PREF']])
+        e=evaluation(j); e['matches'][0]['fact_ids']=['F999']
+        with self.assertRaises(ValueError): validate_evaluations([e],[j],profile()['facts'])
     def test_evidence_allows_formatting_whitespace_only(self):
         j=job(); j['full_jd']='Python\n開発経験歓迎'
         self.assertEqual(len(validate_evaluations([evaluation(j)],[j],profile()['facts'])),1)

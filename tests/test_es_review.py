@@ -105,6 +105,31 @@ class DraftTests(Base):
         q1 = next(q for q in saved['questions'] if q['question_id'] == self.refs['Q1.'])
         self.assertEqual((q1['max_length'], q1['locator']['css']), (400, 'textarea[name="q1"]'))
 
+    def test_style_redraft_rewrites_current_version(self):
+        self.run_draft()
+        client = client_with({'items': self.draft_items()})
+        lines = []
+        version = er.draft(self.app['id'], client, {'model': 'm'}, self.db, self.snaps, out=lines.append,
+                           style={'preset': 'narrative', 'custom': '結論から書く'})
+        prompt = client.responses.create.call_args.kwargs['input']
+        prompt = prompt if isinstance(prompt, str) else json.dumps(prompt, ensure_ascii=False)
+        self.assertIn('叙事型', prompt); self.assertIn('結論から書く', prompt)
+        self.assertIn('current_draft', prompt); self.assertIn('私は大学で機械学習の研究室に所属し、', prompt)
+        saved = apps.get_version(self.app['id'], path=self.db)
+        self.assertEqual(version, 2)
+        self.assertTrue(saved['note'].startswith('写法：叙事型（单一事例）＋自定义'))
+        self.assertIn('参考当前版本 v1 改写', '\n'.join(lines))
+
+    def test_style_text_and_default_prompt(self):
+        self.assertEqual(er.style_text(None), ('', ''))
+        self.assertEqual(er.style_text({'preset': 'multi'})[1], '多事例型（概括）')
+        self.assertEqual(er.style_text({'custom': '短く'})[1], '自定义')
+        with self.assertRaises(ValueError): er.style_text({'preset': 'poem'})
+        with self.assertRaises(ValueError): er.style_text({'custom': 'x' * 501})
+        questions, outline = er.questions_from(er.latest_snapshots(self.app['id'], self.snaps))
+        prompt = er.build_prompt(JOB, '', questions, outline, FACTS)
+        self.assertNotIn('写法要求', prompt); self.assertNotIn('current_draft', prompt)
+
     def test_invalid_model_output_is_rejected(self):
         items = self.draft_items()
         with self.assertRaisesRegex(ValueError, '一一对应'):

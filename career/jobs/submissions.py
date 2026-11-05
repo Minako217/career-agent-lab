@@ -52,7 +52,16 @@ def _v2_split_status(db):
                        f"CHECK ({name} IN ({','.join(repr(v) for v in values)}))")
 
 
-MIGRATIONS = [_v1_initial, _v2_split_status]
+def _v3_awaiting_result(db):
+    """版本 3：「所有流程暂时完成，等待邮件通知结果」；勾选时记下时刻，每日看邮箱只看此后的邮件。"""
+    columns = {row[1] for row in db.execute('PRAGMA table_info(submissions)')}
+    if 'awaiting_result' not in columns:
+        db.execute('ALTER TABLE submissions ADD COLUMN awaiting_result INTEGER NOT NULL DEFAULT 0')
+    if 'awaiting_since' not in columns:
+        db.execute('ALTER TABLE submissions ADD COLUMN awaiting_since TEXT')
+
+
+MIGRATIONS = [_v1_initial, _v2_split_status, _v3_awaiting_result]
 
 
 @contextmanager
@@ -116,10 +125,13 @@ def record(es_status, *, submit_status='done', mail_status='none', url=None, com
 
 
 def update(sub_id, changes, path=DEFAULT_DB):
-    """修改日期或任一项投递情况；未给出的项保持不变。"""
+    """修改日期、任一项投递情况或「等待邮件通知结果」；未给出的项保持不变。"""
     fields = {k: _check(k, v) for k, v in changes.items() if k in STATUS_FIELDS and v is not None}
     if changes.get('submitted_on') is not None:
         fields['submitted_on'] = _date(changes['submitted_on'])
+    if changes.get('awaiting_result') is not None:
+        fields['awaiting_result'] = int(bool(changes['awaiting_result']))
+        fields['awaiting_since'] = now() if fields['awaiting_result'] else None
     if not fields:
         raise ValueError('没有要修改的内容')
     with transaction(path) as db:

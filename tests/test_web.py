@@ -140,6 +140,15 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn('同意', json.loads(body)['error'])
 
+    def test_delete_selected_runs_passes_all_ids(self):
+        from unittest import mock
+        from career.jobs import job_database
+        stats = {'runs': 2, 'jobs_deleted': 3, 'jobs_rebuilt': 0, 'jobs_kept': 0, 'folders_deleted': 2}
+        with mock.patch.object(job_database, 'delete_runs', return_value=stats) as delete:
+            status, body = self.request('POST', '/api/runs/delete', {'run_ids': [5, 3, 5]}, {'X-Career': '1'})
+        self.assertEqual((status, json.loads(body)['stats']['runs']), (200, 2))
+        self.assertEqual(delete.call_args[0][0], [5, 3])
+
     def test_errors_use_the_page_format(self):
         status, body = self.request('POST', '/api/schedule/abc/delete', {}, {'X-Career': '1'})
         self.assertEqual(status, 400)
@@ -152,7 +161,7 @@ class ServerTests(unittest.TestCase):
     def test_api_docs_list_every_page(self):
         spec = json.loads(self.request('GET', '/openapi.json')[1])
         tags = {tag for path in spec['paths'].values() for op in path.values() for tag in op.get('tags', [])}
-        self.assertEqual(tags, {'通用', '岗位提取', '岗位匹配', '岗位详情', 'ES', '求职记录', '日程安排', '个人信息'})
+        self.assertEqual(tags, {'通用', '岗位提取', '岗位匹配', '岗位详情', 'ES', '求职记录', '日程安排', '个人信息', '我的收藏'})
         self.assertEqual(self.request('GET', '/docs')[0], 200)
 
     def test_blank_form_fields_count_as_unset(self):
