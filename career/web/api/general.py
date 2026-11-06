@@ -40,14 +40,16 @@ def set_settings(body: SettingsBody):
     return get_settings()
 
 
-@router.get('/mail', summary='默认邮箱设置')
+@router.get('/mail', summary='默认邮箱设置，以及邮件检查中设定的邮箱（「查看邮箱」可选）')
 def get_mail():
-    return svc.mail_settings()
+    from career.jobs import mail_watch
+    return dict(svc.mail_settings(), watch_addresses=mail_watch.load_settings()['addresses'])
 
 
 @router.put('/mail', summary='保存默认邮箱设置')
 def put_mail(body: MailBody):
-    return svc.save_mail_settings(body.data())
+    svc.save_mail_settings(body.data())
+    return get_mail()
 
 
 @router.get('/tasks', summary='最近的后台任务')

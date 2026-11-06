@@ -27,6 +27,13 @@ def notices():
     return {'notices': [dict(n, text=mail_watch.notice_text(n)) for n in items]}
 
 
+@router.get('/notices/history', summary='历史通知：包括已点「知道了」的（新的在前，最多 200 条）')
+def notice_history():
+    from career.jobs import mail_watch
+    items = mail_watch.notices(svc.DEFAULT_DB, include_dismissed=True)[:200]
+    return {'notices': [dict(n, text=mail_watch.notice_text(n)) for n in items]}
+
+
 @router.post('/notices/{notice_id}/dismiss', summary='关闭一条通知')
 def dismiss(notice_id: int):
     from career.jobs import mail_watch

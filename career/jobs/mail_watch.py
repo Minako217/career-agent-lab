@@ -166,7 +166,13 @@ def _v1_initial(db):
         found_at TEXT NOT NULL, dismissed_at TEXT)''')
 
 
-MIGRATIONS = [_v1_initial]
+def _v2_mailbox(db):
+    """版本 2：记下在哪个邮箱里找到这封邮件（检查多个邮箱时提示用）。"""
+    if 'mailbox' not in {r[1] for r in db.execute('PRAGMA table_info(mail_notices)')}:
+        db.execute('ALTER TABLE mail_notices ADD COLUMN mailbox TEXT')
+
+
+MIGRATIONS = [_v1_initial, _v2_mailbox]
 
 
 @contextmanager
@@ -212,9 +218,9 @@ def store(found, path=DEFAULT_DB):
     with transaction(path) as db:
         for n in found:
             cursor = db.execute('INSERT OR IGNORE INTO mail_notices (message_id, submission_id, company, title, kinds, subject, '
-                                'sender, received_at, found_at) VALUES (?,?,?,?,?,?,?,?,?)',
+                                'sender, received_at, found_at, mailbox) VALUES (?,?,?,?,?,?,?,?,?,?)',
                                 (n['message_id'], n['submission_id'], n['company'], n['title'], json.dumps(n['kinds'], ensure_ascii=False),
-                                 n['subject'], n['sender'], n['received_at'], now().isoformat(timespec='seconds')))
+                                 n['subject'], n['sender'], n['received_at'], now().isoformat(timespec='seconds'), n.get('mailbox')))
             if cursor.rowcount:
                 added.append(_row(db.execute('SELECT * FROM mail_notices WHERE id=?', (cursor.lastrowid,)).fetchone()))
     return added
@@ -223,7 +229,8 @@ def store(found, path=DEFAULT_DB):
 def notice_text(n):
     title = (n.get('title') or '').strip()
     title = title[:40] + '…' if len(title) > 40 else title
-    return f"{n['company']}的{('「' + title + '」') if title else ''}岗位公布了{'、'.join(n['kinds'])}"
+    where = f"（{n['mailbox']}）" if n.get('mailbox') else ''
+    return f"{n['company']}的{('「' + title + '」') if title else ''}岗位公布了{'、'.join(n['kinds'])}{where}"
 
 
 # ---------- 规则 ----------
@@ -277,8 +284,8 @@ def parse(raw):
             'body': body_text(message)}
 
 
-def check(records, search, known=()):
-    """records：等待结果的求职记录；search(query) → 解析后的邮件列表。返回命中的新通知（未保存）。"""
+def check(records, search, known=(), mailbox=None):
+    """records：等待结果的求职记录；search(query) → 解析后的邮件列表；mailbox 为该邮箱地址。返回命中的新通知（未保存）。"""
     found, seen = [], set(known)
     for record in records:
         since = datetime.fromisoformat(record['awaiting_since'])
@@ -293,7 +300,7 @@ def check(records, search, known=()):
             seen.add(mail['message_id'])
             found.append({'message_id': mail['message_id'], 'submission_id': record['id'], 'company': record['company'],
                           'title': record.get('title'), 'kinds': kinds, 'subject': mail['subject'][:200],
-                          'sender': mail['sender'][:200], 'received_at': mail['received_at']})
+                          'sender': mail['sender'][:200], 'received_at': mail['received_at'], 'mailbox': mailbox})
     return found
 
 
@@ -378,7 +385,7 @@ def run(path=DEFAULT_DB, address=None, open_mailbox=None, out=print, addresses=N
             try:
                 mailbox = open_mailbox(addr) if open_mailbox else Gmail(addr, password(addr))
                 try:
-                    hits = check(records, mailbox.search, known)
+                    hits = check(records, mailbox.search, known, addr)
                 finally:
                     mailbox.close()
             except Exception as error:

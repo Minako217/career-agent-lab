@@ -144,3 +144,19 @@ def counts(field, values):
     """每个类别覆盖的岗位数（一个岗位可属于多个类别），按定义顺序返回。"""
     values = list(values)
     return [{'label': label, 'count': sum(matches(field, label, v) for v in values)} for label in GROUPS[field]]
+
+
+def passes(job, chosen, skip=None):
+    """岗位是否满足各组已选的类别（同组任一；「排除」组相反：选中的环节一个也没写）。skip：不检查的组。"""
+    for field, labels in chosen.items():
+        if not labels or field == skip:
+            continue
+        hit = any(record_matches(field, label, job) for label in labels)
+        if hit == (field == '排除'):
+            return False
+    return True
+
+
+def filter_jobs(jobs, chosen):
+    """按网页上点选的类别筛选（岗位提取、岗位匹配共用）。chosen：{组名: [类别, …]}。"""
+    return [j for j in jobs if passes(j, chosen)]

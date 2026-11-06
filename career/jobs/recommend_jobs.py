@@ -381,6 +381,11 @@ def main(argv=None):
     p.add_argument('--date-field',choices=['imported_at','first_imported_at','last_imported_at','master_added_at'],default='imported_at')
     for name in ['company','role','selection','location','keyword','content-keyword']:
         p.add_argument('--'+name,action='append',help='与浏览命令相同；关键词全部满足，同字段其他条件满足任一')
+    p.add_argument('--title-group',action='append',help='岗位名类别（与网页岗位提取页相同），可重复，满足任一')
+    p.add_argument('--industry',action='append',help='业界类别（与网页岗位提取页相同），可重复，满足任一')
+    p.add_argument('--exclude',action='append',help='排除写了这些选考环节的岗位，如 coding test、SPI/网测')
+    p.add_argument('--url',action='append',help='只在这些岗位链接中推荐（网页「浏览岗位」中勾选的岗位），可重复')
+    p.add_argument('--size',action='append',help='企业规模偏好（大厂/中厂/中小厂/小厂），模糊筛选：优先该规模，不排除规模未知')
     p.add_argument('--keyword-mode',choices=['fuzzy','literal'],default='fuzzy')
     p.add_argument('--synonyms-file',type=Path,help='附加同义词 JSON 文件')
     p.add_argument('--sort-by',choices=list(SORT_LABELS),default='match',help='match 匹配度；deadline 报名截止；start 报名开始；event-start/event-end 活动开始/结束。日期从近到远，未知最后')
@@ -395,8 +400,17 @@ def main(argv=None):
                           interval=bool(start or end),keyword_mode=args.keyword_mode,synonyms_file=args.synonyms_file)
     except (ValueError,OSError,sqlite3.Error) as error: p.error(str(error))
     jobs=search['jobs']
+    if args.url:
+        wanted={url_key(u) for u in args.url}
+        jobs=[j for j in jobs if url_key(j['url']) in wanted]
+        print(f'只在勾选的 {len(wanted)} 个岗位中推荐（找到 {len(jobs)} 个）',flush=True)
+    from career.jobs import categories, company_size
+    chosen={k:v for k,v in {'岗位名':args.title_group,'业界':args.industry,'排除':args.exclude}.items() if v}
+    if chosen: jobs=categories.filter_jobs(jobs,chosen)
+    jobs,size_summary=company_size.prefer(jobs,args.size,args.facts_db)
+    if size_summary: print(company_size.describe(size_summary),flush=True)
     scope={k:v for k,v in search.items() if k!='jobs'}
-    scope.update(filters=filters,date_field=args.date_field,historical_interval=bool(start or end) and args.date_field=='imported_at')
+    scope.update(picked=len(args.url) if args.url else None,categories=chosen,company_size=size_summary,filters=filters,date_field=args.date_field,historical_interval=bool(start or end) and args.date_field=='imported_at')
     if args.check_only:
         candidates=[]
         for j in jobs:

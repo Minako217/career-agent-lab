@@ -202,7 +202,7 @@ function currentRoute() {
 async function render() {
   const { parts, query } = currentRoute();
   const tab = parts[0] || 'collect';
-  $$('#tabs a').forEach(a => a.classList.toggle('active', a.dataset.tab === tab));
+  $$('a[data-tab]').forEach(a => a.classList.toggle('active', a.dataset.tab === tab));  // 顶栏与搜索栏右侧的导航
   Assist.route(tab, parts, query);
   const page = pages[tab] || pages.collect;
   view.innerHTML = '<div class="empty">加载中……</div>';
@@ -211,6 +211,68 @@ async function render() {
   try { await Promise.all([loadSubmissions(), loadMail(), loadFavorites()]); await page(parts.slice(1), query); } catch (error) { view.innerHTML = `<div class="notice bad">${esc(error.message)}</div>`; }
 }
 window.addEventListener('hashchange', render);
+
+// ---------- 快速导航（网页左侧）：列出当前页面的所有模块（卡片标题），点击跳转 ----------
+
+const QuickNav = {
+  timer: null, items: [],
+  sections() {
+    // 只列顶层模块：卡片里面的小卡片（如每个推荐岗位）不单独列出
+    return $$('.page-head, .card', view).filter(el => !el.closest('dialog') && !el.parentElement.closest('.card') && el.offsetParent !== null).map(el => {
+      const heading = el.matches('.page-head') ? $('h1', el) : $('h2', el) || $('.fold-toggle strong, h3', el);
+      const text = heading?.cloneNode(true);
+      text?.querySelectorAll('button, .tier, .pill, em').forEach(x => x.remove());  // 去掉优先级、收藏按钮等附加文字
+      const name = (text?.textContent || '').replace(/\s+/g, ' ').trim();
+      return name ? { el, name: el.matches('.page-head') ? `↑ ${name}` : name } : null;
+    }).filter(Boolean);
+  },
+  build() {
+    const nav = $('#quick-nav'), list = $('#quick-nav-list');
+    const items = this.sections();
+    nav.hidden = items.length < 3;  // 模块很少的页面不需要导航
+    if (nav.hidden) return;
+    list.innerHTML = items.map((x, i) => `<li><a href="javascript:void 0" data-nav="${i}" title="${esc(x.name)}">${esc(x.name)}</a></li>`).join('');
+    $$('[data-nav]', list).forEach(a => a.onclick = () => {
+      const target = items[+a.dataset.nav].el;
+      const top = scrollY + target.getBoundingClientRect().top - parseFloat(getComputedStyle(target).scrollMarginTop || 0);
+      window.scrollTo({ top, behavior: 'smooth' });
+      setTimeout(() => {
+        if (Math.abs(scrollY - top) > 4 && scrollY < document.documentElement.scrollHeight - innerHeight - 4) window.scrollTo(0, top);
+        this.highlight();
+      }, 700);
+      target.classList.remove('nav-flash'); void target.offsetWidth; target.classList.add('nav-flash');
+    });
+    this.items = items;
+    this.highlight();
+  },
+  // 当前所在的模块高亮：顶端已经滚过顶栏下方的最后一个模块（滚到底时为最后一个）
+  highlight() {
+    if (!this.items.length) return;
+    const line = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--header-h')) + 40;
+    let current = 0;
+    this.items.forEach((x, i) => { if (x.el.getBoundingClientRect().top <= line) current = i; });
+    if (innerHeight + scrollY >= document.documentElement.scrollHeight - 4) current = this.items.length - 1;
+    $$('#quick-nav-list [data-nav]').forEach(a => a.classList.toggle('active', Number(a.dataset.nav) === current));
+  },
+  // 页面里的卡片多是异步加载的：内容变化后稍等再重建
+  schedule() { clearTimeout(this.timer); this.timer = setTimeout(() => this.build(), 250); },
+};
+new MutationObserver(() => QuickNav.schedule()).observe(view, { childList: true, subtree: true });
+let quickNavTimer = 0;
+window.addEventListener('scroll', () => {
+  clearTimeout(quickNavTimer);
+  quickNavTimer = setTimeout(() => QuickNav.highlight(), 60);
+}, { passive: true });
+(() => {
+  const nav = $('#quick-nav'), toggle = $('#quick-nav-toggle');
+  const set = folded => { nav.classList.toggle('folded', folded); toggle.setAttribute('aria-expanded', String(!folded)); };
+  try { set(localStorage.getItem('career.quickNav') === '1'); } catch { set(false); }
+  toggle.onclick = () => {
+    const folded = !nav.classList.contains('folded');
+    set(folded);
+    try { localStorage.setItem('career.quickNav', folded ? '1' : '0'); } catch { /* 只在本次有效 */ }
+  };
+})();
 
 // ---------- 网页上方的搜索栏：站内搜索或在新标签页打开 Google ----------
 
@@ -264,7 +326,7 @@ pages.search = async (parts, query) => {
 // ---------- 侧栏（所有页面）：AI询问 / 翻译 / 岗位分析（同步请求，不保存） ----------
 
 const Assist = {
-  mode: null, appId: null, jobUrl: null, messages: [], languages: null,
+  mode: null, appId: null, jobUrl: null, historyId: null, messages: [], languages: null,
   attached: [],  // 待发送的图片 {name, data(dataURL)}
   tr: { timer: null, busy: false, last: '', cache: new Map() },
 
@@ -273,21 +335,25 @@ const Assist = {
     $('#assist-rail').hidden = false;
     this.appId = tab === 'es' && /^\d+$/.test(parts[1] || '') ? Number(parts[1]) : null;
     this.jobUrl = tab === 'job' ? query?.get('url') || null : null;
-    $('#chat-context-box').hidden = !(this.appId || this.jobUrl);
+    this.historyId = tab === 'history' && /^\d+$/.test(parts[1] || '') ? Number(parts[1]) : null;
+    $('#chat-context-box').hidden = !(this.appId || this.jobUrl || this.historyId);
     $('#chat-context-text').textContent = this.appId ? '附带当前申请的岗位、JD、ES 题目和回答（会发送给所选模型）'
+      : this.historyId ? '附带这条历史投递保存的岗位、JD 和提交的 ES（会发送给所选模型）'
       : '附带当前岗位的企业、岗位名和 JD（会发送给所选模型）';
     if (this.mode === 'analysis') this.loadAnalysis();  // 换到别的申请或岗位时跟着刷新
+    if (this.mode === 'hr') this.hrShow();
   },
   async open(mode) {
     if (this.mode === mode) return this.close();
     this.mode = mode;
     $('#assist').hidden = false;
     document.body.classList.add('assist-open');
-    $('#assist-title').textContent = { chat: 'AI询问', translate: '翻译', analysis: '岗位分析' }[mode];
+    $('#assist-title').textContent = { chat: 'AI询问', translate: '翻译', analysis: '岗位分析', hr: 'HR视角' }[mode];
     $$('[data-for]', $('#assist')).forEach(el => { el.hidden = el.dataset.for !== mode; });
     $$('#assist-rail button').forEach(b => b.classList.toggle('active', b.dataset.assist === mode));
     if (mode === 'translate') { await this.loadLanguages(); $('#tr-input').focus(); }
     else if (mode === 'analysis') await this.loadAnalysis();
+    else if (mode === 'hr') this.hrShow();
     else $('#chat-input').focus();
   },
   close() {
@@ -325,7 +391,8 @@ const Assist = {
       const { reply } = await api('POST', '/api/assist/chat', {
         messages: this.messages.filter(m => m.role !== 'error').map(({ role, content, images }) => ({ role, content, images })),
         app_id: this.appId && $('#chat-context').checked ? this.appId : null,
-        job_url: !this.appId && this.jobUrl && $('#chat-context').checked ? this.jobUrl : null, images });
+        job_url: !this.appId && this.jobUrl && $('#chat-context').checked ? this.jobUrl : null,
+        history_id: this.historyId && $('#chat-context').checked ? this.historyId : null, images });
       this.messages.push({ role: 'assistant', content: reply });
     } catch (error) {
       this.messages.push({ role: 'error', content: '没有得到回答：' + error.message });
@@ -362,8 +429,9 @@ const Assist = {
   // 岗位分析：显示当前申请岗位或岗位详情页岗位的四角色分析；没有时提示生成（只发送 JD）
   async loadAnalysis() {
     const box = $('#assist-analysis');
+    if (this.historyId) return this.loadHistoryAnalysis();
     if (!this.appId && !this.jobUrl) {
-      box.innerHTML = '<div class="empty">打开「岗位详情」中的某个岗位，或「ES」中的某个申请，这里会显示该岗位的岗位分析。</div>';
+      box.innerHTML = '<div class="empty">打开「岗位详情」中的某个岗位、「ES」中的某个申请或「历史投递」中的某条记录，这里会显示该岗位的岗位分析。</div>';
       return;
     }
     const appId = this.appId, jobUrl = this.jobUrl;
@@ -393,6 +461,97 @@ const Assist = {
       };
     } catch (error) {
       box.innerHTML = `<div class="notice bad">${esc(error.message)}</div>`;
+    }
+  },
+
+  // 历史投递：显示放进历史时保存的岗位分析；岗位仍在岗位库时可以重新生成
+  async loadHistoryAnalysis() {
+    const box = $('#assist-analysis'), id = this.historyId;
+    box.innerHTML = '<div class="empty">加载中……</div>';
+    try {
+      const h = await api('GET', `/api/history/${id}`);
+      if (this.historyId !== id || this.mode !== 'analysis') return;
+      const x = h.snapshot.job_detail?.analysis;
+      box.innerHTML = `<div class="muted small">${esc(h.company)}｜${esc(h.title || '')} · <a href="#/history/${id}">历史投递</a> · 放进历史时保存的分析</div>`
+        + (x ? (x.report ? markdown(x.report) : `<div class="notice warn">当时的分析未通过审阅，以下为草稿。</div>${x.draft ? markdown(x.draft) : ''}`)
+          : '<div class="notice">放进历史时还没有生成过岗位分析。</div>')
+        + (h.job_url ? `<div class="actions"><button type="button" id="analysis-run" class="ghost">${x ? '重新分析' : '生成岗位分析'}</button></div>
+            <p class="muted small">需要这个岗位仍在岗位库中；新的分析显示在岗位详情页，不会改动历史投递里保存的内容。</p>` : '');
+      $('#analysis-run')?.addEventListener('click', e => {
+        if (!confirm('生成岗位分析会调用模型（几分钟）。继续吗？')) return;
+        this.close();
+        startTask(e.target, '/api/job/analyze', { url: h.job_url }, () => { location.hash = `#/job?url=${encodeURIComponent(h.job_url)}`; });
+      });
+    } catch (error) {
+      box.innerHTML = `<div class="notice bad">${esc(error.message)}</div>`;
+    }
+  },
+
+  // HR 视角：AI 扮演该企业的 HR。第一轮生成「想看到的样貌、对 ES 的印象与疑问」，之后以对话形式模拟面谈。
+  // 每个岗位 / 申请各自一段对话，只保存在这个页面上（刷新后消失）
+  hr: new Map(),
+  hrKey() { return this.appId ? `app:${this.appId}` : this.historyId ? `history:${this.historyId}` : this.jobUrl ? `job:${this.jobUrl}` : null; },
+  hrState() { const key = this.hrKey(); return key ? this.hr.get(key) : null; },
+  hrShow() {
+    const start = $('#hr-start'), log = $('#hr-log'), form = $('#hr-form');
+    const key = this.hrKey();
+    if (!key) {
+      start.innerHTML = '<div class="empty">打开「岗位详情」中的某个岗位、「ES」中的某个申请或「历史投递」中的某条记录，再点「HR视角」。</div>';
+      log.innerHTML = ''; form.hidden = true;
+      return;
+    }
+    const state = this.hrState();
+    if (!state) {
+      start.innerHTML = `<p class="small">AI 扮演这家企业的新卒采用 HR：先说出想看到的求职者样貌，读你的 ES 后提出疑问，然后和你模拟面谈。
+          这些都是根据岗位资料和 ES 的推测，不代表企业的真实标准。</p>
+        <div class="row" style="gap:8px"><label class="small">对话语言 <select id="hr-lang" style="width:auto"><option value="ja">日语</option><option value="zh">中文</option></select></label></div>
+        ${this.historyId ? '<p class="small muted">这是已收到拒信的投递：HR 会推测可能没有通过的原因，并侧重下次应聘同类岗位前要准备的问题。</p>' : ''}
+        <label class="consent small"><input type="checkbox" id="hr-consent"><span>我同意把这个岗位的资料，以及${this.historyId ? '保存的' : '这份申请的'} ES 题目和回答（如果有）发送给所选模型。</span></label>
+        <button type="button" id="hr-go">开始 HR 面谈</button>`;
+      log.innerHTML = ''; form.hidden = true;
+      $('#hr-go').onclick = e => act(e.target, async () => {
+        const language = $('#hr-lang').value, consent = $('#hr-consent').checked;
+        e.target.textContent = 'HR 正在读资料……';
+        try {
+          const analysis = await api('POST', '/api/assist/hr', { app_id: this.appId, job_url: this.jobUrl, history_id: this.historyId, language, consent });
+          const first = analysis.questions[0].question;
+          this.hr.set(key, { analysis, language, consent, asked: 1,
+            messages: [{ role: 'assistant', content: `${analysis.greeting}\n\n${first}` }] });
+          if (this.hrKey() === key) this.hrShow();
+        } finally { e.target.textContent = '开始 HR 面谈'; }
+      });
+      return;
+    }
+    const a = state.analysis;
+    start.innerHTML = `<div class="hr-card"><div class="hr-who">🧑‍💼 ${esc(a.persona)}</div>
+        <div class="hr-say"><strong>${state.language === 'ja' ? '求める人物像' : '我想看到的求职者'}</strong><ul>${a.ideal.map(x => `<li${x.evidence ? ` title="JD：${esc(x.evidence)}"` : ''}>${esc(x.point)}</li>`).join('')}</ul></div>
+        ${a.impression ? `<div class="hr-say"><strong>${a.has_es ? (state.language === 'ja' ? 'ESを読んだ印象' : '读完 ES 的印象') : (state.language === 'ja' ? 'ESについて' : '关于 ES')}</strong><p>${esc(a.impression)}</p></div>` : ''}
+        <details class="hr-qs"><summary>${a.has_es ? 'HR 读完 ES 后想问的问题' : 'HR 想问的问题'}（${a.questions.length} 个，含 HR 的担心和回答要点）</summary>
+          <ol>${a.questions.map(q => `<li><div>${esc(q.question)}</div><div class="muted small">针对：${esc(q.about)}</div>
+            <div class="small"><b>HR 的担心：</b>${esc(q.concern)}</div><div class="small"><b>回答要点：</b>${esc(q.tip)}</div></li>`).join('')}</ol></details></div>`;
+    log.innerHTML = state.messages.map(m => `<div class="chat-msg ${m.role === 'assistant' ? 'assistant hr-msg' : 'user'}">${m.role === 'assistant' ? '<span class="hr-tag">HR</span>' : ''}${esc(m.content)}</div>`).join('')
+      + (state.pending ? '<div class="chat-msg assistant muted">HR 正在思考……</div>' : '');
+    log.scrollTop = log.scrollHeight;
+    form.hidden = false;
+  },
+  async hrSend(text) {
+    const key = this.hrKey(), state = this.hrState();
+    text = (text || '').trim();
+    if (!state || !text || state.pending) return;
+    state.messages.push({ role: 'user', content: text });
+    state.pending = true;
+    this.hrShow();
+    try {
+      const { reply } = await api('POST', '/api/assist/hr/chat', { app_id: this.appId, job_url: this.jobUrl, history_id: this.historyId, language: state.language,
+        consent: state.consent, analysis: state.analysis, messages: state.messages });
+      state.messages.push({ role: 'assistant', content: reply });
+    } catch (error) {
+      state.messages.pop();
+      if (this.hrKey() === key) $('#hr-input').value = text;
+      toast(error.message, true);
+    } finally {
+      state.pending = false;
+      if (this.hrKey() === key) this.hrShow();
     }
   },
 
@@ -448,7 +607,14 @@ async function copyText(text) {
 }
 
 $$('#assist-rail button').forEach(b => b.onclick = () => Assist.open(b.dataset.assist));
+document.addEventListener('click', e => { if (e.target.closest('[data-open-hr]')) { if (Assist.mode !== 'hr') Assist.open('hr'); } });
 $('#assist-close').onclick = () => Assist.close();
+$('#hr-form').onsubmit = e => { e.preventDefault(); const t = $('#hr-input').value; $('#hr-input').value = ''; Assist.hrSend(t); };
+$('#hr-input').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('#hr-form').requestSubmit(); }
+});
+$$('[data-hr-say]').forEach(b => b.onclick = () => Assist.hrSend(b.dataset.hrSay));
+$('#hr-restart').onclick = () => { if (confirm('清空这段 HR 对话，重新开始？')) { Assist.hr.delete(Assist.hrKey()); Assist.hrShow(); } };
 $('#chat-clear').onclick = () => { Assist.messages = []; Assist.attached = []; Assist.showAttached(); Assist.showMessages(); };
 $('#chat-image').onclick = () => $('#chat-file').click();
 $('#chat-file').onchange = e => { act(null, () => Assist.attach(e.target.files)).finally(() => { e.target.value = ''; }); };
@@ -667,6 +833,70 @@ pages.favorites = async () => {
       : '<div class="empty">还没有收藏的岗位</div>'}</div>`;
 };
 
+// ---------- 历史投递：已收到拒信的投递（保存时的全部信息） ----------
+
+pages.history = async parts => {
+  if (/^\d+$/.test(parts[0] || '')) return historyDetail(Number(parts[0]));
+  const { items } = await api('GET', '/api/history');
+  view.innerHTML = `
+    <div class="page-head"><h1>历史投递</h1><p class="muted">在求职记录里点「已收到拒信」的投递。保存了当时的岗位详情、岗位分析、相关性评估、ES 原文、日程和邮件通知，之后岗位或 ES 被删除也能看到。共 ${items.length} 条。</p></div>
+    <div class="card table-wrap">${items.length ? `<table class="records"><thead><tr><th>投递日期</th><th>企业</th><th>岗位名</th><th>结果</th><th>放进历史</th><th></th></tr></thead><tbody>
+      ${items.map(h => `<tr><td>${esc(h.submitted_on || '')}</td><td><strong>${esc(h.company)}</strong></td>
+        <td><a href="#/history/${h.id}">${esc(h.title || '（无标题）')}</a></td><td><span class="pill bad">${esc(h.outcome)}</span></td>
+        <td class="small">${esc(fmtTime(h.archived_at))}</td><td><a href="#/history/${h.id}"><button type="button" class="ghost small">查看全部信息</button></a></td></tr>`).join('')}
+      </tbody></table>` : '<div class="empty">还没有历史投递。收到拒信时，在「求职记录」里点该记录的「已收到拒信」。</div>'}</div>`;
+};
+
+async function historyDetail(id) {
+  const h = await api('GET', `/api/history/${id}`);
+  const { submission: sub, job_detail: d, es, events, notices } = h.snapshot;
+  const j = d?.job || {};
+  const field = (label, value) => value ? `<div><span class="muted small">${label}</span><div>${esc(value)}</div></div>` : '';
+  const statusText = (key, value) => Submissions.fields[key]?.choices?.[value] || value;
+  const answers = v => Object.fromEntries((v.answers || []).map(a => [a.question_id, a.answer]));
+  const versionBlock = (v, open) => `<details class="hist-version" ${open ? 'open' : ''}><summary>版本 ${v.version}（${esc(v.source || '')}，${esc(fmtTime(v.created_at))}${v.career_approved ? '，审核通过' : ''}）</summary>
+    ${(v.questions || []).map((q, n) => `<div class="hist-qa"><div class="hist-q">第 ${n + 1} 题${q.max_length ? `（${q.max_length}${q.unit === 'words' ? '词' : '字'}以内）` : ''}：${esc(q.text)}</div>
+      <div class="hist-a">${esc(answers(v)[q.question_id] || '（未写）')}</div>
+      <div class="muted small">${(answers(v)[q.question_id] || '').length} 字</div></div>`).join('') || '<div class="empty small">这个版本没有题目</div>'}</details>`;
+  view.innerHTML = `
+    <div class="page-head"><a href="#/history" class="small">← 历史投递</a>
+      <h1>${esc(h.company)}</h1><div class="muted">${esc(h.title || '')} · <span class="pill bad">${esc(h.outcome)}</span> · 放进历史：${esc(fmtTime(h.archived_at))}
+        ${h.job_url ? ` · <a href="${esc(h.job_url)}" target="_blank" rel="noopener">原网页 ↗</a>` : ''}</div></div>
+    <div class="card"><h2>投递记录</h2><div class="breakdown">${field('投递日期', sub.submitted_on)}
+      ${STATUS_KEYS.map(k => field(Submissions.fields[k]?.label || k, statusText(k, sub[k]))).join('')}
+      ${sub.awaiting_result ? field('等待结果', `${fmtTime(sub.awaiting_since)} 起`) : ''}${field('备注', sub.note)}</div>
+      <div class="actions"><button type="button" class="ghost small" data-open-hr title="AI 扮演该企业的 HR，推测可能没有通过的原因并模拟面谈">HR视角</button>
+        <button type="button" class="ghost small danger" id="hist-delete">从历史投递中删除</button></div></div>
+    ${d ? `<div class="card"><h2 style="margin:0">${tierBadge(d.priority)}${esc(j.title || '')}</h2>
+        <div class="muted">${esc(j.company || '')}${j.platform ? ` · ${esc(j.platform)}` : ''}${d.size ? ` · <span class="pill">${esc(d.size.size)}</span>` : ''}
+          ${d.targeting?.tier_role ? ` · ${esc(d.targeting.tier_role)}` : ''}</div>
+        <div class="breakdown" style="margin-top:12px">${field('选考性质', j['选考性质'])}${field('职种', j['职种'])}${field('业界', j['业界'])}
+          ${field('地点', j.location)}${field('报名开始', j.application_start)}${field('报名截止', j.application_deadline)}
+          ${field('活动日程', [j.event_start, j.event_end].filter(Boolean).join(' ～ '))}${field('对象', j.target_year)}${field('采集时间', j.fetched_at)}</div>
+        <details><summary>岗位原文（JD）</summary><div class="jd">${esc(j.full_jd || j.job_content || '（没有提取到正文）')}</div></details></div>
+      ${stepsCard(d.steps)}`
+      : '<div class="card"><div class="notice">放进历史时，这个岗位不在岗位库中（例如手动添加的库外岗位），没有岗位详情。</div></div>'}
+    <div class="card"><h2>ES</h2>${es ? `<p class="small">申请 ${es.application.id} · 状态：${esc(STATUS[es.application.status] || es.application.status)}
+        ${es.application.es_url ? ` · <a href="${esc(es.application.es_url)}" target="_blank" rel="noopener">ES 页面 ↗</a>` : ''}</p>
+        ${es.versions.length ? [...es.versions].reverse().map((v, i) => versionBlock(v, i === 0)).join('') : '<div class="empty small">没有起草过 ES</div>'}`
+      : '<div class="empty small">没有保存的 ES（这个岗位没有建立 ES 申请）</div>'}</div>
+    ${d ? `<div class="card"><h2>岗位分析与相关性</h2><div class="grid analysis-pair">
+        <section><h3>岗位分析</h3>${d.analysis ? (d.analysis.report ? markdown(d.analysis.report) : d.analysis.draft ? `<div class="notice warn">分析未通过审阅，以下为草稿。</div>${markdown(d.analysis.draft)}` : '<div class="empty">没有完成的分析</div>') : '<div class="empty">没有分析</div>'}</section>
+        <section><h3>与我的相关性</h3>${d.relevance ? `${highlightBox(d.relevance)}${scoreBlock(d.relevance)}` : '<div class="empty">没有评估</div>'}</section>
+      </div></div>` : ''}
+    <div class="grid">
+      <div class="card"><h2>日程</h2>${events.length ? `<ul class="search-list">${events.map(e => `<li>${esc(dayLabel(e.event_date))}${e.start_time ? ' ' + esc(e.start_time) : ''}
+        <span class="ev ${KIND_CLASS[e.kind]}">${esc(e.kind)}</span>${e.note ? ` <span class="muted small">${esc(e.note)}</span>` : ''}</li>`).join('')}</ul>` : '<div class="empty small">没有日程</div>'}</div>
+      <div class="card"><h2>邮件通知</h2>${notices.length ? `<ul class="search-list">${notices.map(n => `<li>${esc(fmtTime(n.received_at))}
+        ${(n.kinds || []).map(k => `<span class="pill">${esc(k)}</span>`).join(' ')} <span class="small">${esc(n.subject || '')}</span>
+        ${mailPick('rfc822msgid:' + n.message_id, '查看邮件 ↗', 'ghost small', n.mailbox, '在哪个邮箱中打开这封邮件：')}</li>`).join('')}</ul>` : '<div class="empty small">没有邮件通知</div>'}</div>
+    </div>`;
+  $('#hist-delete').onclick = e => {
+    if (!confirm('从历史投递中删除这条记录？保存的岗位详情和 ES 原文也会一起删除，不能恢复。')) return;
+    act(e.target, async () => { await api('POST', `/api/history/${id}/delete`); location.hash = '#/history'; });
+  };
+}
+
 pages.records = async () => {
   const { items, fields } = Submissions;
   const count = (key, value) => items.filter(i => i[key] === value).length;
@@ -687,7 +917,8 @@ pages.records = async () => {
         <td><button class="ghost small danger" data-delete>删除</button></td></tr>
         <tr class="await-row ${i.awaiting_result ? 'on awaiting' : ''}" data-await-for="${i.id}"><td></td><td colspan="${3 + STATUS_KEYS.length}">
           <label><input type="checkbox" data-await ${i.awaiting_result ? 'checked' : ''}> 所有流程暂时完成，进入等待邮件通知后续结果</label>
-          ${i.awaiting_result ? `<span class="muted small">（${esc(fmtTime(i.awaiting_since))} 起，每天检查邮件）</span>` : ''}</td></tr>`).join('')}
+          ${i.awaiting_result ? `<span class="muted small">（${esc(fmtTime(i.awaiting_since))} 起，每天检查邮件）</span>` : ''}
+          <button class="ghost small reject-btn" data-reject="${i.id}" title="保存全部信息到「历史投递」，并从求职记录中删除">已收到拒信</button></td></tr>`).join('')}
       </tbody></table>` : '<div class="empty">还没有记录。可以在岗位提取、岗位匹配、岗位详情或 ES 页面里点「确认投递状态」。</div>'}</div>
     <div class="card"><h2>手动添加</h2>
       <form id="manual-record"><div class="form-grid">
@@ -708,6 +939,18 @@ pages.records = async () => {
     tr.querySelector('[data-delete]').onclick = e => {
       if (!confirm('删除这条求职记录？')) return;
       act(e.target, async () => { await api('POST', `/api/submissions/${tr.dataset.id}/delete`); render(); });
+    };
+  });
+  $$('[data-reject]').forEach(b => {
+    b.onclick = e => {
+      if (!confirm('是否确认收到拒信，并删除其在求职记录中的记录，并放进历史投递？\n\n（岗位详情、岗位分析、相关性评估、ES 原文、日程和邮件通知会一起保存到历史投递）')) return;
+      act(e.target, async () => {
+        const { history_id } = await api('POST', `/api/submissions/${b.dataset.reject}/reject`);
+        await loadSubmissions();
+        toast('已放进历史投递');
+        render();
+        return history_id;
+      });
     };
   });
   $$('tr[data-await-for]').forEach(tr => {
@@ -735,7 +978,7 @@ async function loadNotices() {
       <span aria-hidden="true">📬</span>
       <div class="what"><strong>${esc(n.text)}</strong>
         <div class="small muted" title="${esc(n.subject || '')}">${n.received_at ? esc(fmtTime(n.received_at)) + ' · ' : ''}${esc(n.subject || '')}</div></div>
-      <div class="actions"><a href="${esc(mailSearchUrl('rfc822msgid:' + n.message_id))}" target="_blank" rel="noopener"><button type="button" class="small">查看邮件 ↗</button></a>
+      <div class="actions">${mailPick('rfc822msgid:' + n.message_id, '查看邮件 ↗', 'small', n.mailbox, '在哪个邮箱中打开这封邮件：')}
         <button type="button" class="ghost small" data-dismiss>知道了</button></div></div>`).join('');
   $$('[data-dismiss]', box).forEach(b => b.onclick = () => act(b, async () => {
     await api('POST', `/api/mail-watch/notices/${b.closest('[data-id]').dataset.id}/dismiss`);
@@ -778,6 +1021,7 @@ async function mailWatchCard() {
         <button type="submit">保存设置</button></div>
     </form>
     <p class="small">${last}</p>
+    <details class="mw-history" id="mw-history"><summary>历史通知（包括已点「知道了」的）</summary><div class="mw-history-list"></div></details>
     ${missing.length || !w.mailboxes.length ? `<details ${w.mailboxes.length ? 'open' : ''}><summary>如何为邮箱设置应用专用密码</summary>
       <ol class="small">
         <li>每个邮箱分别设置。Google 账号需要开启两步验证。打开 <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">Google 账号 → 应用专用密码</a>，新建一个（名称随意，如 career-agent），复制显示的 16 位密码。</li>
@@ -813,6 +1057,21 @@ async function mailWatchCard() {
     });
   };
   $('#mw-run', box).onclick = e => startTask(e.target, '/api/mail-watch/run', {}, () => { loadNotices(); mailWatchCard(); });
+  // 历史通知：展开时读取，新的在前
+  const history = $('#mw-history', box);
+  history.ontoggle = () => history.open && act(null, async () => {
+    const { notices } = await api('GET', '/api/mail-watch/notices/history');
+    $('summary', history).textContent = `历史通知（共 ${notices.length} 条，包括已点「知道了」的）`;
+    $('.mw-history-list', history).innerHTML = notices.length ? `<table class="mw-history-table"><thead><tr><th>收到</th><th>企业 · 岗位</th><th>种类</th><th>邮件标题</th><th>邮箱</th><th>状态</th><th></th></tr></thead><tbody>
+      ${notices.map(n => `<tr class="${n.dismissed_at ? 'muted' : ''}"><td>${esc(fmtTime(n.received_at) || '—')}</td>
+        <td><strong>${esc(n.company)}</strong>${n.title ? `<div class="small">${esc(n.title)}</div>` : ''}</td>
+        <td>${(n.kinds || []).map(k => `<span class="pill">${esc(k)}</span>`).join(' ')}</td>
+        <td class="small" title="${esc(n.sender || '')}">${esc(n.subject || '')}</td>
+        <td class="small">${esc(n.mailbox || '未记录')}</td>
+        <td class="small">${n.dismissed_at ? `已知道<div>${esc(fmtTime(n.dismissed_at))}</div>` : '<span class="pill warn">未处理</span>'}</td>
+        <td>${mailPick('rfc822msgid:' + n.message_id, '查看邮件 ↗', 'ghost small', n.mailbox, '在哪个邮箱中打开这封邮件：')}</td></tr>`).join('')}
+      </tbody></table>` : '<div class="empty small">还没有找到过通知邮件</div>';
+  });
 }
 
 // ---------- 查看邮箱：在 Gmail 中搜索企业名 ----------
@@ -829,22 +1088,33 @@ function mailQuery(company) {
   return terms.length > 1 ? `{${terms.join(' ')}}` : terms[0] || '';
 }
 
-let Mail = { provider: 'gmail', address: '', search_url: '' };
+// watch_addresses：「求职记录」邮件检查中设定的 Gmail 邮箱，「查看邮箱」的悬停菜单里可选
+let Mail = { provider: 'gmail', address: '', search_url: '', watch_addresses: [] };
 async function loadMail() { Mail = await api('GET', '/api/mail'); }
 
-function mailSearchUrl(q) {
-  if (Mail.provider === 'custom' && Mail.search_url) return Mail.search_url.replace('{q}', encodeURIComponent(q));
-  // authuser 指定账号；留空时打开浏览器里第一个登录的 Google 账号
-  const account = Mail.address ? `?authuser=${encodeURIComponent(Mail.address)}` : 'u/0/';
-  return `https://mail.google.com/mail/${account}#search/${encodeURIComponent(q)}`;
+// account：指定 Gmail 账号；不指定时用默认邮箱（再没有时打开浏览器里第一个登录的 Google 账号）
+function mailSearchUrl(q, account) {
+  if (!account && Mail.provider === 'custom' && Mail.search_url) return Mail.search_url.replace('{q}', encodeURIComponent(q));
+  account = account || Mail.address;
+  return `https://mail.google.com/mail/${account ? `?authuser=${encodeURIComponent(account)}` : 'u/0/'}#search/${encodeURIComponent(q)}`;
+}
+
+// 打开 Gmail 的按钮：鼠标停一会儿会列出邮件检查中设定的邮箱，可以选在哪个邮箱里打开。
+// account：直接点按钮时用的邮箱（如找到这封邮件的邮箱）；不指定时用默认邮箱
+function mailPick(q, label, cls, account, menuTitle = '在哪个邮箱中搜索：') {
+  const accounts = [...new Set([...(Mail.watch_addresses || []), ...(Mail.provider === 'gmail' && Mail.address ? [Mail.address] : [])])];
+  const where = account || (Mail.provider === 'custom' ? '自定义邮箱' : (Mail.address || 'Gmail（第一个登录的账号）'));
+  const link = `<a href="${esc(mailSearchUrl(q, account))}" target="_blank" rel="noopener"
+    title="在 ${esc(where)} 中打开${accounts.length > 1 ? '（停留片刻可选择其他邮箱）' : ''}"><button type="button" class="${cls}">${label}</button></a>`;
+  if (accounts.length < 2) return link;
+  const mark = a => a === account ? '（找到邮件的邮箱）' : a === Mail.address ? '（默认）' : '';
+  return `<span class="mail-pick">${link}<span class="mail-menu" role="menu"><span class="muted small">${menuTitle}</span>
+    ${accounts.map(a => `<a role="menuitem" href="${esc(mailSearchUrl(q, a))}" target="_blank" rel="noopener">${esc(a)}${mark(a) ? ` <span class="muted small">${mark(a)}</span>` : ''} ↗</a>`).join('')}</span></span>`;
 }
 
 function mailButton(company, size = '') {
   const q = mailQuery(company);
-  if (!q) return '';
-  const where = Mail.provider === 'custom' ? '自定义邮箱' : (Mail.address || 'Gmail（第一个登录的账号）');
-  return `<a href="${esc(mailSearchUrl(q))}" target="_blank" rel="noopener"
-    title="在 ${esc(where)} 中搜索：${esc(q)}（可在「个人信息」设置默认邮箱）"><button type="button" class="ghost ${size}">查看邮箱 ↗</button></a>`;
+  return q ? mailPick(q, '查看邮箱 ↗', `ghost ${size}`) : '';
 }
 
 // ---------- 日程安排 ----------
@@ -1186,15 +1456,90 @@ async function scheduleDay(day) {
 
 // 选考性质与地点的归并类别，可多选（同一组内满足任一即可，不选 = 不限）
 // all：岗位提取页另有岗位名、业界、排除三组（岗位匹配只支持选考性质和地点）
-function chipGroups(options, all = false) {
+// 多选删除：box 中的 [data-pick] 勾选框、[data-pick-all] 全选、[data-pick-delete] 删除选中的按钮
+function wireBulkDelete(box, label, remove) {
+  const boxes = $$('[data-pick]', box), all = $('[data-pick-all]', box), button = $('[data-pick-delete]', box);
+  if (!button) return;
+  const sync = () => {
+    const n = boxes.filter(b => b.checked).length;
+    button.disabled = !n;
+    button.textContent = n ? `删除选中的 ${n} 条` : '删除选中';
+    all.checked = n > 0 && n === boxes.length;
+    all.indeterminate = n > 0 && n < boxes.length;
+  };
+  boxes.forEach(b => { b.onchange = sync; });
+  all.onchange = () => { boxes.forEach(b => { b.checked = all.checked; }); sync(); };
+  button.onclick = () => {
+    const ids = boxes.filter(b => b.checked).map(b => b.dataset.pick);
+    if (!confirm(`删除选中的 ${ids.length} 条${label}？不能恢复。`)) return;
+    act(button, () => remove(ids));
+  };
+  sync();
+}
+
+// 岗位提取与岗位匹配共用的筛选类别（条件相同）
+function chipGroups(options) {
   const group = (name, field, title) => `<div class="chip-field"><span class="muted small">${title}（可多选，满足任一；不选 = 不限）</span>
     <div class="chips">${options[field].map(o => `<label class="chip${o.count ? '' : ' empty'}" data-facet="${esc(field)}" data-label="${esc(o.label)}"><input type="checkbox" name="${name}" data-multi="1" value="${esc(o.label)}">
       <span>${esc(o.label)}<em>${o.count}</em></span></label>`).join('')}</div></div>`;
   const exclude = `<div class="chip-field exclude-field"><span class="muted small">排除（选中的选考环节，岗位原文写了任一项就不显示；数字为写了该环节的岗位数。原文没写的岗位不会被排除，投递前请再核对）</span>
     <div class="chips">${(options['排除'] || []).map(o => `<label class="chip exclude${o.count ? '' : ' empty'}" data-facet="排除" data-label="${esc(o.label)}"><input type="checkbox" name="exclude" data-multi="1" value="${esc(o.label)}">
       <span>不要${esc(o.label)}<em>${o.count}</em></span></label>`).join('')}</div></div>`;
+  const size = `<div class="chip-field size-field"><span class="muted small">企业规模（优先，不排除：选中的规模排在最前；规模未知的照常保留；
+      其他规模只保留对我优先级为 S / A 的岗位，排在后面）</span>
+    <div class="chips">${(options['企业规模'] || []).filter(o => o.label !== '规模未知').map(o => `<label class="chip prefer${o.count ? '' : ' empty'}" data-facet="企业规模" data-label="${esc(o.label)}"><input type="checkbox" name="size" data-multi="1" value="${esc(o.label)}">
+      <span>优先${esc(o.label)}<em>${o.count}</em></span></label>`).join('')}
+      ${(options['企业规模'] || []).filter(o => o.label === '规模未知').map(o => `<span class="muted small" data-facet="企业规模" data-label="规模未知">规模未知 <em>${o.count}</em></span>`).join('')}</div></div>`;
   return group('selection', '选考性质', '选考性质') + group('location', 'location', '地点')
-    + (all ? group('title_group', '岗位名', '岗位名') + group('industry', '业界', '业界') + exclude : '');
+    + group('title_group', '岗位名', '岗位名') + group('industry', '业界', '业界') + size + exclude;
+}
+
+// 折叠起来时也能看到选了哪些条件：在「筛选条件」旁列出
+function filterSummary(form) {
+  const box = $(`[data-summary-for="${form.id}"]`);
+  if (!box) return;
+  const data = formData(form);
+  const parts = [data.keyword && `关键词：${data.keyword}`, data.company && `公司：${data.company}`,
+    (data.from_date || data.to_date) && `入库：${data.from_date || '…'}～${data.to_date || '…'}`,
+    ...['selection', 'location', 'title_group', 'industry'].flatMap(k => data[k] || []),
+    ...(data.size || []).map(x => `优先${x}`), ...(data.exclude || []).map(x => `不要${x}`)].filter(Boolean);
+  box.textContent = parts.length ? `已选：${parts.join('、')}` : '未选条件';
+}
+
+// 保存的筛选设置（岗位提取与岗位匹配共用）：box 里列出，点名称套用到 form，× 删除；saveButton 保存 form 当前的条件
+const SAVED_FILTER_KEYS = ['keyword', 'company', 'from_date', 'to_date', 'selection', 'location', 'title_group', 'industry', 'size', 'exclude'];
+function wireSavedFilters(form, box, saveButton, onApply) {
+  const show = items => {
+    box.innerHTML = items.length ? `<span class="muted small">保存的筛选：</span>${items.map((x, i) => `<span class="saved-filter">
+      <button type="button" class="ghost small" data-apply-filter="${i}" title="保存于 ${esc(fmtTime(x.saved_at))}">${esc(x.name)}</button>
+      <button type="button" class="ghost small" data-delete-filter="${i}" aria-label="删除「${esc(x.name)}」">×</button></span>`).join('')}` : '';
+    $$('[data-apply-filter]', box).forEach(b => b.onclick = () => {
+      const { filters, name } = items[+b.dataset.applyFilter];
+      for (const el of form.elements) {
+        if (!SAVED_FILTER_KEYS.includes(el.name)) continue;
+        if (el.type === 'checkbox') el.checked = (filters[el.name] || []).includes(el.value);
+        else el.value = filters[el.name] || '';
+      }
+      onApply?.();
+      toast(`已套用「${name}」`);
+    });
+    $$('[data-delete-filter]', box).forEach(b => b.onclick = () => act(b, async () => {
+      const { name } = items[+b.dataset.deleteFilter];
+      if (!confirm(`删除保存的筛选「${name}」？`)) return;
+      show((await api('POST', '/api/jobs/filters/delete', { name })).items);
+    }));
+  };
+  api('GET', '/api/jobs/filters').then(r => show(r.items)).catch(() => {});
+  saveButton.onclick = e => act(e.target, async () => {
+    const data = formData(form);
+    const filters = Object.fromEntries(SAVED_FILTER_KEYS.map(k => [k, data[k] ?? '']));
+    const picked = Object.values(filters).flat().filter(Boolean);
+    if (!picked.length) throw new Error('当前没有任何筛选条件，无需保存');
+    const name = prompt('给这个筛选设置起个名字（同名会覆盖；岗位提取和岗位匹配共用）', picked.slice(0, 3).join('・'));
+    if (!name?.trim()) return;
+    show((await api('POST', '/api/jobs/filters', { name, filters })).items);
+    toast(`已保存「${name.trim()}」`);
+  });
 }
 
 // 筛选后刷新各类别按钮旁的岗位数
@@ -1207,10 +1552,11 @@ function updateChipCounts(form, options) {
   });
 }
 
-function jobList(jobs) {
+// pick：在标题前加勾选框（浏览岗位中选岗位做推荐）
+function jobList(jobs, pick = false) {
   if (!jobs.length) return '<div class="empty">没有符合条件的岗位</div>';
   return jobs.map(j => `<div class="job-item${awaitCls(j.url)}">
-    <div class="job-title">${tierBadge(j.priority)}<a href="#/job?url=${encodeURIComponent(j.url)}">${esc(j.title || '（无标题）')}</a>${favButton(j)}</div>
+    <div class="job-title">${pick ? `<input type="checkbox" class="job-pick" value="${esc(j.url)}" aria-label="选中这个岗位">` : ''}${tierBadge(j.priority)}<a href="#/job?url=${encodeURIComponent(j.url)}">${esc(j.title || '（无标题）')}</a>${favButton(j)}</div>
     <div class="meta"><span>${esc(j.company || '')}</span>${sizePill(j)}${j.platform ? `<span class="pill">${esc(j.platform)}</span>` : ''}${j['选考性质'] ? `<span>${esc(j['选考性质'])}</span>` : ''}
       ${j['职种'] ? `<span>${esc(j['职种'])}</span>` : ''}${j.location ? `<span>${esc(j.location)}</span>` : ''}
       ${j.application_deadline ? `<span>截止：${esc(j.application_deadline)}</span>` : ''}
@@ -1645,17 +1991,19 @@ pages.collect = async (_, query) => {
           <button class="ghost small" id="runs-unselect" ${applied.length ? '' : 'hidden'}>取消选择</button>
           <button class="ghost small danger" id="runs-clear" hidden>全部删除</button></div></div><div id="runs" class="table-wrap fold-body"></div></div>
     </div>
-    <div class="card"><div class="card-head"><h2 id="browse-title">浏览岗位</h2><span class="row"><span id="browse-count" class="muted small"></span>
+    <div class="card" data-fold="browse-filter"><div class="card-head"><h2 id="browse-title">浏览岗位</h2><span class="row"><span id="browse-count" class="muted small"></span>
         <button type="button" class="ghost small" id="size-estimate" title="把还没有规模的企业名和岗位开头发送给所选模型推测（不含个人信息）">用模型判断未知企业规模</button></span></div>
+      <div class="filter-fold-head"><button type="button" class="fold-toggle" aria-expanded="true"><span class="chev" aria-hidden="true">▾</span><strong>筛选条件</strong></button>
+        <span class="muted small filter-summary" data-summary-for="browse-form"></span></div>
       <div id="saved-filters" class="saved-filters"></div>
-      <form id="browse-form">
+      <form id="browse-form" class="fold-body">
         <div class="form-grid">
           <label class="field"><span>关键词（逗号分隔，全部满足）</span><input name="keyword" placeholder="Python, AI"></label>
           <label class="field"><span>公司</span><input name="company"></label>
           <label class="field"><span>入库日期从</span><input name="from_date" type="date"></label>
           <label class="field"><span>到</span><input name="to_date" type="date"></label>
         </div>
-        ${chipGroups(options, true)}
+        ${chipGroups(options)}
         <input type="hidden" name="run_ids" value="${esc(applied.join(','))}">
         <div class="actions"><button type="submit">筛选</button><button type="reset" class="ghost">清除条件</button>
           <button type="button" class="ghost" id="filter-save" title="给当前的关键词、公司、日期和各类别选项起个名字保存，之后一键套用">保存该设置</button>
@@ -1719,47 +2067,53 @@ pages.collect = async (_, query) => {
       location.hash = `#/job?url=${encodeURIComponent(url)}`;
     });
   };
+  // 勾选的岗位在重新筛选后仍保留（还在结果里的照样勾上）
+  const pickedJobs = new Set();
+  function wirePicks(jobs) {
+    const boxes = $$('.job-pick');
+    const sync = () => {
+      const n = boxes.filter(b => b.checked).length;
+      $('#pick-count').textContent = `已选 ${n} / ${jobs.length} 个`;
+      $('#pick-run').disabled = !n;
+      $('#pick-all').checked = n > 0 && n === boxes.length;
+      $('#pick-all').indeterminate = n > 0 && n < boxes.length;
+    };
+    boxes.forEach(b => {
+      b.checked = pickedJobs.has(b.value);
+      b.onchange = () => { b.checked ? pickedJobs.add(b.value) : pickedJobs.delete(b.value); sync(); };
+    });
+    if (!boxes.length) return;
+    $('#pick-all').onchange = e => { const on = e.target.checked; boxes.forEach(b => { b.checked = on; on ? pickedJobs.add(b.value) : pickedJobs.delete(b.value); }); sync(); };
+    $('#pick-run').onclick = e => {
+      const urls = boxes.filter(b => b.checked).map(b => b.value);
+      if (!$('#pick-consent').checked) return toast('岗位推荐会把已确认的个人事实和偏好发送给模型；请先勾选同意', true);
+      startTask(e.target, '/api/recommend/selected', { urls, count: Number($('#pick-n').value), consent: true }, done => {
+        if (done.status === 'done' || done.status === 'failed') location.hash = '#/match';
+      });
+    };
+    sync();
+  }
   const search = () => act(null, async () => {
     const data = await api('POST', '/api/jobs/search', formData($('#browse-form')));
     $('#browse-count').textContent = `${data.matched_count} 条` + (data.unknown_time_count ? `（另有 ${data.unknown_time_count} 条入库时间未知）` : '');
     $('#browse-title').textContent = data.title || '浏览岗位';
     updateChipCounts($('#browse-form'), data.options);
-    $('#jobs').innerHTML = jobList(data.jobs);
+    $('#jobs').innerHTML = (data.size_note ? `<div class="notice small">${esc(data.size_note)}</div>` : '')
+      + (data.jobs.length ? `<div class="pick-bar" id="pick-bar">
+          <label class="check"><input type="checkbox" id="pick-all"> 全选</label>
+          <span class="small" id="pick-count"></span>
+          <label class="small">推荐数 <select id="pick-n" style="width:auto">${[8, 10, 9, 7, 6, 5, 4, 3].map(n => `<option>${n}</option>`).join('')}</select></label>
+          <label class="check small"><input type="checkbox" id="pick-consent"> 同意把已确认的个人事实和偏好发送给所选模型</label>
+          <button type="button" class="small" id="pick-run" disabled>对选中的岗位做推荐</button>
+          <span class="muted small">已投递完成的岗位会自动排除；结果显示在「岗位匹配」页</span></div>` : '')
+      + jobList(data.jobs, true);
+    wirePicks(data.jobs);
   });
   $('#browse-form').onsubmit = e => { e.preventDefault(); search(); };
-  // 保存的筛选设置：点名称套用，× 删除
-  const FILTER_KEYS = ['keyword', 'company', 'from_date', 'to_date', 'selection', 'location', 'title_group', 'industry', 'exclude'];
-  const showSaved = items => {
-    $('#saved-filters').innerHTML = items.length ? `<span class="muted small">保存的筛选：</span>${items.map((x, i) => `<span class="saved-filter">
-      <button type="button" class="ghost small" data-apply-filter="${i}" title="保存于 ${esc(fmtTime(x.saved_at))}">${esc(x.name)}</button>
-      <button type="button" class="ghost small" data-delete-filter="${i}" aria-label="删除「${esc(x.name)}」">×</button></span>`).join('')}` : '';
-    $$('[data-apply-filter]').forEach(b => b.onclick = () => {
-      const { filters } = items[+b.dataset.applyFilter];
-      for (const el of $('#browse-form').elements) {
-        if (!FILTER_KEYS.includes(el.name)) continue;
-        if (el.type === 'checkbox') el.checked = (filters[el.name] || []).includes(el.value);
-        else el.value = filters[el.name] || '';
-      }
-      search();
-      toast(`已套用「${items[+b.dataset.applyFilter].name}」`);
-    });
-    $$('[data-delete-filter]').forEach(b => b.onclick = () => act(b, async () => {
-      const { name } = items[+b.dataset.deleteFilter];
-      if (!confirm(`删除保存的筛选「${name}」？`)) return;
-      showSaved((await api('POST', '/api/jobs/filters/delete', { name })).items);
-    }));
-  };
-  api('GET', '/api/jobs/filters').then(r => showSaved(r.items)).catch(() => {});
-  $('#filter-save').onclick = e => act(e.target, async () => {
-    const data = formData($('#browse-form'));
-    const filters = Object.fromEntries(FILTER_KEYS.map(k => [k, data[k] ?? '']));
-    const picked = Object.values(filters).flat().filter(Boolean);
-    if (!picked.length) throw new Error('当前没有任何筛选条件，无需保存');
-    const name = prompt('给这个筛选设置起个名字（同名会覆盖）', picked.slice(0, 3).join('・'));
-    if (!name?.trim()) return;
-    showSaved((await api('POST', '/api/jobs/filters', { name, filters })).items);
-    toast(`已保存「${name.trim()}」`);
-  });
+  wireSavedFilters($('#browse-form'), $('#saved-filters'), $('#filter-save'), search);
+  filterSummary($('#browse-form'));
+  $('#browse-form').addEventListener('change', e => filterSummary(e.currentTarget));
+  $('#browse-form').addEventListener('reset', e => setTimeout(() => filterSummary(e.target)));
   $('#size-estimate').onclick = e => startTask(e.target, '/api/company-size/estimate', {}, search);
   $('#browse-form').onchange = e => { if (e.target.dataset.multi) search(); };  // 点选类别即刷新
   $('#browse-form').onreset = () => setTimeout(search);
@@ -1888,13 +2242,15 @@ pages.match = async (_, query) => {
     ${auditNotice(audit)}
     <div class="card" id="deadlines"></div>
     <div class="card" id="daily"></div>
-    <div class="card"><h2>筛选条件</h2>
-      <form id="match-form">
+    <div class="card" data-fold="match-filter"><div class="card-head">${foldTitle('筛选条件')}
+        <span class="muted small filter-summary" data-summary-for="match-form"></span></div>
+      <div id="match-saved" class="saved-filters"></div>
+      <form id="match-form" class="fold-body">
         <div class="form-grid">
+          <label class="field"><span>关键词（逗号分隔，全部满足）</span><input name="keyword" placeholder="Python, AI"></label>
+          <label class="field"><span>公司</span><input name="company"></label>
           <label class="field"><span>入库日期从</span><input name="from_date" type="date"></label>
           <label class="field"><span>到</span><input name="to_date" type="date"></label>
-          <label class="field"><span>职种</span><input name="role" placeholder="エンジニア"></label>
-          <label class="field"><span>关键词（全部满足）</span><input name="keyword" placeholder="Python"></label>
           <label class="field"><span>推荐数（不含待核实）</span><select name="count">${[8, 10, 9, 7, 6, 5].map(n => `<option>${n}</option>`).join('')}</select></label>
           <label class="field"><span>排序</span><select name="sort_by">
             <option value="match">匹配度</option><option value="deadline">报名截止（近→远）</option><option value="start">报名开始</option>
@@ -1903,19 +2259,40 @@ pages.match = async (_, query) => {
         ${chipGroups(options)}
         ${consentBox('consent', '我同意把已确认的个人事实和偏好发送给所选模型（Codex 或 OpenAI API）用于匹配。')}
         <button type="submit" ${audit.missing.length ? 'disabled' : ''}>开始匹配</button>
+        <button type="reset" class="ghost">清除条件</button>
+        <button type="button" class="ghost" id="match-filter-save" title="保存当前的筛选条件（与岗位提取页共用）">保存该设置</button>
         <span class="muted small">每 3 个岗位调用一次模型；岗位多时需要几分钟。</span>
       </form>
     </div>
     <div class="card"><div class="card-head"><h2>匹配结果</h2>
       ${items.length ? `<select id="rec-select" style="width:auto">${items.map(i => `<option value="${esc(i.id)}" ${i.id === selected ? 'selected' : ''}>
-        ${esc(i.id.slice(0, 13).replace('_', ' '))} · ${i.count} 个推荐 · 评估 ${i.evaluated ?? '-'}/${i.total ?? '-'}${i.complete ? '' : '（部分）'}</option>`).join('')}</select>` : ''}</div>
+        ${esc(i.id.slice(0, 13).replace('_', ' '))} · ${i.count} 个推荐 · 评估 ${i.evaluated ?? '-'}/${i.total ?? '-'}${i.complete ? '' : '（部分）'}</option>`).join('')}</select>
+` : ''}</div>
+      ${items.length ? `<details class="bulk" id="rec-bulk"><summary>删除历史匹配（共 ${items.length} 次，可多选）</summary>
+        <div class="bulk-head"><label class="check small"><input type="checkbox" data-pick-all> 全选</label>
+          <button type="button" class="ghost small danger" data-pick-delete disabled>删除选中</button>
+          <span class="muted small">岗位评估的缓存会保留，下次匹配照常沿用</span></div>
+        <ul class="bulk-list">${items.map(i => `<li><label class="check"><input type="checkbox" data-pick="${esc(i.id)}">
+          ${esc(i.id.slice(0, 13).replace('_', ' '))} · ${i.count} 个推荐 · 评估 ${i.evaluated ?? '-'}/${i.total ?? '-'}${i.complete ? '' : '（部分）'}
+          ${i.id === selected ? '<span class="pill">正在显示</span>' : ''}</label></li>`).join('')}</ul></details>` : ''}
       ${tierLegend()}
       <div id="rec"></div></div>`;
   $('#match-form').onsubmit = e => {
     e.preventDefault();
     startTask(e.submitter, '/api/recommend', formData(e.target), () => render());
   };
+  wireSavedFilters($('#match-form'), $('#match-saved'), $('#match-filter-save'), () => filterSummary($('#match-form')));
+  wireFolds();
+  filterSummary($('#match-form'));
+  $('#match-form').addEventListener('change', e => filterSummary(e.currentTarget));
+  $('#match-form').addEventListener('reset', e => setTimeout(() => filterSummary(e.target)));
   $('#rec-select')?.addEventListener('change', e => { location.hash = `#/match?id=${e.target.value}`; });
+  if ($('#rec-bulk')) wireBulkDelete($('#rec-bulk'), '历史匹配结果', async ids => {
+    const { deleted } = await api('POST', '/api/recommendations/delete', { ids });
+    toast(`已删除 ${deleted} 次匹配结果`);
+    if (ids.includes(selected)) location.hash = '#/match';
+    render();
+  });
   dailyCard(audit);
   deadlineCard();
   if (!selected) { $('#rec').innerHTML = '<div class="empty">还没有匹配结果</div>'; return; }
@@ -2012,13 +2389,23 @@ async function dailyCard(audit) {
         <button type="submit" name="act" value="run" class="ghost" ${audit.missing.length ? 'disabled' : ''}>立即运行一次</button>
       </div>
     </form>
-    ${recent.length ? `<h3>最近运行</h3><ul class="reasons">${recent.map(r => {
+    ${recent.length ? `<div class="bulk" id="daily-bulk"><div class="bulk-head"><h3>最近运行</h3>
+      <label class="check small"><input type="checkbox" data-pick-all> 全选</label>
+      <button type="button" class="ghost small danger" data-pick-delete disabled>删除选中</button>
+      <span class="muted small">只删除运行记录，不删除它生成的匹配结果</span></div><ul class="reasons">${recent.map(r => {
       const [label, cls] = DAILY_STATUS[r.status] || [r.status, ''];
       const got = r.collection_summary ? `提取 ${r.collection_summary.success}/${r.collection_summary.total}` : (r.source ? esc(r.source) : '');
-      const recs = r.recommendation ? ` · <a href="#/match?id=${esc(r.recommendation)}">${(r.recommended || []).length} 个推荐</a>` : '';
-      return `<li><span class="pill ${cls}">${label}</span> ${esc((r.started || '').slice(0, 16).replace('T', ' '))} · ${got}${recs}
+      const recs = r.recommendation ? (r.recommendation_exists ? ` · <a href="#/match?id=${esc(r.recommendation)}">${(r.recommended || []).length} 个推荐</a>`
+        : ` · <span class="muted">${(r.recommended || []).length} 个推荐（匹配结果已删除）</span>`) : '';
+      return `<li class="daily-record"><input type="checkbox" data-pick="${esc(r.id)}" aria-label="选择这条运行记录">
+        <span class="pill ${cls}">${label}</span> ${esc((r.started || '').slice(0, 16).replace('T', ' '))} · ${got}${recs}
         ${r.error ? `<div class="quote">${esc(r.error)}</div>` : ''}</li>`;
-    }).join('')}</ul>` : ''}`;
+    }).join('')}</ul></div>` : ''}`;
+  if ($('#daily-bulk')) wireBulkDelete($('#daily-bulk'), '运行记录（生成的匹配结果不会被删除）', async ids => {
+    const { deleted } = await api('POST', '/api/daily/records/delete', { ids });
+    toast(`已删除 ${deleted} 条运行记录`);
+    dailyCard(audit);
+  });
   const form = $('#daily-form');
   const showSource = () => $$('.daily-src', form).forEach(box => {
     box.hidden = box.dataset.src !== form.source.value;
@@ -2096,7 +2483,7 @@ pages.job = async (_, query) => {
         ${d.targeting?.year_status === 'unknown' ? ' · <span class="pill warn">28卒是否可应聘待核实</span>' : d.targeting?.year_status === 'other' ? ' · <span class="pill bad">只面向其他届</span>' : ''}</div>
         ${d.also_on?.length ? `<div class="small">也在：${d.also_on.map(o => `<a href="#/job?url=${encodeURIComponent(o.url)}">${esc(o.platform || '其他平台')}</a>`).join('、')}</div>` : ''}</div>
       <div class="actions">${d.application ? `<a href="#/es/${d.application.id}"><button class="ghost">ES（申请 ${d.application.id}：${esc(d.application.status)}）</button></a>`
-        : '<button id="to-es">为这个岗位准备 ES</button>'}<a href="${esc(j.url)}" target="_blank" rel="noopener"><button class="ghost">原网页 ↗</button></a>${mailButton(j.company)}<button type="button" class="ghost" id="add-dates">增加日程</button>${submitButton(j, '')}</div></div>
+        : '<button id="to-es">为这个岗位准备 ES</button>'}<a href="${esc(j.url)}" target="_blank" rel="noopener"><button class="ghost">原网页 ↗</button></a>${mailButton(j.company)}<button type="button" class="ghost" id="add-dates">增加日程</button><button type="button" class="ghost" data-open-hr>HR视角</button>${submitButton(j, '')}</div></div>
       <div class="breakdown" style="margin-top:12px">${field('选考性质', j['选考性质'])}${field('职种', j['职种'])}${field('业界', j['业界'])}
         ${field('地点', j.location)}${field('报名开始', j.application_start)}${field('报名截止', j.application_deadline)}
         ${field('活动日程', [j.event_start, j.event_end].filter(Boolean).join(' ～ '))}${field('对象', j.target_year)}${field('采集时间', j.fetched_at)}</div>
@@ -2199,7 +2586,8 @@ async function esApplication(id) {
   view.innerHTML = `
     <div class="page-head"><a href="#/es" class="small">← 全部申请</a>
       <h1>${esc(a.company || '')}</h1><div class="muted">${esc(a.title || '')} · <a href="#/job?url=${encodeURIComponent(a.job_url)}">岗位详情</a>
-      · <span class="pill">${STATUS[d.status] || esc(d.status)}</span> ${submitButton({ url: a.job_url, company: a.company, title: a.title })} ${awaitPill(a.job_url)}</div></div>
+      · <span class="pill">${STATUS[d.status] || esc(d.status)}</span> ${submitButton({ url: a.job_url, company: a.company, title: a.title })} ${awaitPill(a.job_url)}
+      <button type="button" class="ghost small" data-open-hr title="AI 扮演该企业的 HR，读你的 ES 后提出疑问并模拟面谈">HR视角</button></div></div>
     <div class="card"><div class="stepper">${d.steps.map((s, i) => `<div class="step ${s.done ? 'done' : ''} ${i === current ? 'current' : ''}">
       <span class="dot">${s.done ? '✓' : i + 1}</span>${esc(s.label)}<span class="detail" title="${esc(s.detail)}">${esc(s.detail)}</span></div>`).join('')}</div>
       ${d.stop ? `<div class="notice ${d.status === 'submitted' ? 'ok' : 'warn'}">${esc(d.stop)}</div>` : ''}
@@ -2615,6 +3003,7 @@ const Wallpaper = {
     el.hidden = !(w.enabled && w.has_image);
     // 功能界面的底色只在显示壁纸时变透明
     document.documentElement.style.setProperty('--panel-alpha', `${el.hidden ? 100 : (w.panel_opacity ?? 100)}%`);
+    document.body.classList.toggle('has-wallpaper', !el.hidden);  // 有壁纸时页面标题加底色，避免看不清
     if (el.hidden) return;
     el.style.backgroundImage = `url("/api/wallpaper/image?v=${w.stamp}")`;
     el.style.backgroundSize = w.size_mode === 'custom' ? `${w.width}${w.unit} auto` : w.size_mode;

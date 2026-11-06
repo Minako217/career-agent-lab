@@ -47,6 +47,30 @@ def job_context(url, jd_chars=3000):
     return '\n\n'.join(lines)
 
 
+def history_context(history_id, path=DEFAULT_DB, jd_chars=3000):
+    """历史投递（已收到拒信）的快照：企业、岗位、结果、JD 摘录、最后一版 ES 的题目和回答。
+    """
+    from career.jobs import history
+    h = history.get(history_id, path)
+    snap = h['snapshot']
+    job = (snap.get('job_detail') or {}).get('job') or {}
+    lines = [f"企业：{h['company']}", f"岗位：{h.get('title') or '未知'}", f"投递日期：{h.get('submitted_on') or '未知'}",
+             f"结果：{h['outcome']}（本人已收到这个岗位的拒信）"]
+    jd = (job.get('full_jd') or job.get('job_content') or '').strip()
+    if jd:
+        lines.append('JD 摘录：\n' + jd[:jd_chars])
+    versions = (snap.get('es') or {}).get('versions') or []
+    if versions:
+        v = versions[-1]
+        answers = {a['question_id']: a['answer'] for a in v.get('answers') or []}
+        for n, q in enumerate(v.get('questions') or [], 1):
+            limit = f"（{q['max_length']}{'词' if q.get('unit') == 'words' else '字'}以内）" if q.get('max_length') else ''
+            lines.append(f"ES 第 {n} 题{limit}：{q['text']}\n提交的回答：{answers.get(q['question_id']) or '（未写）'}")
+    else:
+        lines.append('ES：没有保存的 ES')
+    return '\n\n'.join(lines)
+
+
 def clean_messages(messages):
     """网页传来的对话 → 最近的若干轮；最后一条必须是本人的提问。"""
     turns = []

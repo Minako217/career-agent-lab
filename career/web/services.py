@@ -20,7 +20,7 @@ from career.core.paths import PRIVATE, ROOT
 from career.es import applications as apps
 from career.es import es_review
 from career.es.es_capture import SNAPSHOT_ROOT
-from career.jobs import categories
+from career.jobs import categories, company_size
 from career.jobs.browse_jobs import query_jobs
 from career.jobs.job_database import DEFAULT_DB, canonical_url, default_databases, find_jobs, run_platforms
 
@@ -179,18 +179,12 @@ FACETS = {'selection': '选考性质', 'location': 'location', 'title_group': '�
 def facet_options(jobs, chosen):
     """每个类别按钮旁的数字：满足其他各组已选条件、且属于该类别的岗位数。
     「排除」组相反：选中的环节一个也没写的岗位才保留；数字为写了该环节（会被排除）的岗位数。"""
-    def ok(field, labels, job):
-        hit = any(categories.record_matches(field, label, job) for label in labels)
-        return not hit if field == '排除' else hit
-
-    def passes(job, skip=None):
-        return all(ok(field, labels, job) for field, labels in chosen.items() if labels and field != skip)
     options = {}
     for field in FACETS.values():
-        pool = [j for j in jobs if passes(j, field)]
+        pool = [j for j in jobs if categories.passes(j, chosen, field)]
         options[field] = [{'label': label, 'count': sum(categories.record_matches(field, label, j) for j in pool)}
                           for label in categories.GROUPS[field]]
-    return [j for j in jobs if passes(j)], options
+    return categories.filter_jobs(jobs, chosen), options
 
 
 def browse(form):
@@ -205,11 +199,19 @@ def browse(form):
                         keyword_mode=form.get('keyword_mode') or 'fuzzy')
     chosen = {field: as_list(form.get(key)) for key, field in FACETS.items()}
     matched, options = facet_options(result['jobs'], chosen)
+    options['企业规模'] = size_options(matched)
+    matched, size_summary = company_size.prefer(matched, as_list(form.get('size')), DEFAULT_DB)
     jobs = [dict({k: j.get(k) for k in SUMMARY_KEYS}, keyword_matches=j.get('keyword_matches', []),
                  filter_time=j.get('filter_time'), **t) for j, t in zip(matched, job_tags(matched))]
     return {'jobs': jobs, 'matched_count': len(jobs), 'unknown_time_count': result['unknown_time_count'],
             'keyword_expansions': result['keyword_expansions'], 'options': options,
-            'title': runs_title(ids, len(jobs)) if ids else None}
+            'size_note': company_size.describe(size_summary), 'title': runs_title(ids, len(jobs)) if ids else None}
+
+
+def size_options(jobs):
+    """企业规模按钮旁的数字：当前条件下各规模的岗位数（含「规模未知」）。"""
+    sizes = [s['size'] if s else '规模未知' for s in company_size.resolve(jobs, DEFAULT_DB)]
+    return [{'label': label, 'count': sizes.count(label)} for label in [*company_size.SIZES, '规模未知']]
 
 
 def filter_options():
@@ -220,7 +222,9 @@ def filter_options():
             conn.row_factory = sqlite3.Row
             rows += [dict(r) for r in conn.execute('SELECT * FROM jobs')]
     unique = list({canonical_url(r['url']): r for r in rows if r.get('url')}.values())
-    return facet_options(unique, {})[1]
+    options = facet_options(unique, {})[1]
+    options['企业规模'] = size_options(unique)
+    return options
 
 
 # ---------- 岗位标注：对我的优先级（S/A/B/C）与企业规模 ----------
@@ -292,6 +296,9 @@ def recommend_argv(form):
     for key, field in FILTER_KEYS.items():
         for value in filter_words(form)[field]:
             argv += ['--' + key.replace('_', '-'), value]
+    for key in ('title_group', 'industry', 'exclude', 'size'):  # 与岗位提取页相同的类别与企业规模偏好
+        for value in as_list(form.get(key)):
+            argv += ['--' + key.replace('_', '-'), value]
     return argv
 
 
@@ -306,6 +313,34 @@ def recommendation_list():
                       'evaluated': report.get('evaluated_count'), 'total': report.get('total'),
                       'complete': report.get('complete'), 'filters': (report.get('search_scope') or {}).get('filters')})
     return items
+
+
+def delete_recommendation(run_id, root=None, check_only=False):
+    """删除一次匹配结果（outputs/recommendations/<编号> 目录）；评估缓存保留，下次匹配照常沿用。"""
+    import shutil
+    root = Path(root or RECOMMEND_ROOT)
+    if not re.fullmatch(r'\d{8}_\d{6}_\d{6}', run_id or ''):
+        raise ValueError('匹配结果编号无效')
+    folder = root / run_id
+    if not (folder / 'recommendations.json').exists():
+        raise LookupError(f'没有匹配结果 {run_id}')
+    if not check_only:
+        shutil.rmtree(folder)
+
+
+def recommend_selected_argv(form):
+    """「浏览岗位」中勾选的岗位 → 推荐命令参数（已投递完成的岗位由推荐程序排除）。"""
+    if not form.get('consent'):
+        raise ValueError('岗位推荐会把已确认的个人事实和偏好发送给模型；请先勾选同意')
+    urls = [u for u in dict.fromkeys(form.get('urls') or []) if str(u).startswith(('http://', 'https://'))]
+    if not urls:
+        raise ValueError('请先勾选要推荐的岗位')
+    if len(urls) > 300:
+        raise ValueError('一次最多对 300 个岗位做推荐')
+    argv = ['--count', str(int(form.get('count') or 8)), '--allow-profile-transfer', *provider_args()]
+    for url in urls:
+        argv += ['--url', url]
+    return argv, len(urls)
 
 
 def recommendation(run_id):
@@ -561,12 +596,13 @@ def es_screenshot_read(app_id, images):
     return result
 
 
-def assist_chat(messages, app_id=None, images=(), job_url=None):
+def assist_chat(messages, app_id=None, images=(), job_url=None, history_id=None):
     """侧栏的 AI 询问；app_id 给出时附带当前申请的岗位、题目和回答，job_url 给出时附带该岗位和 JD。
     images 为临时图片，结束后删除。"""
     from career.es import assistant
     try:
         context = (assistant.es_context(app_id, DEFAULT_DB) if app_id
+                   else assistant.history_context(history_id, DEFAULT_DB) if history_id
                    else assistant.job_context(job_url) if job_url else None)
         client_ctx, config = model_session()
         with client_ctx as client:
@@ -574,6 +610,32 @@ def assist_chat(messages, app_id=None, images=(), job_url=None):
     finally:
         for image in images:
             Path(image).unlink(missing_ok=True)
+
+
+def _hr_context(app_id, job_url, consent, history_id=None):
+    from career.es import hr_view
+    ctx, has_es = hr_view.context(app_id, job_url, DEFAULT_DB, history_id)
+    if has_es and not consent:
+        raise ValueError('HR 视角会把这份 ES 的题目和回答发送给所选模型；请先勾选同意')
+    return ctx, has_es
+
+
+def hr_analyze(app_id=None, job_url=None, language='ja', consent=False, history_id=None):
+    """HR 视角：想看到的求职者样貌、读 ES 后的印象和疑问（同步请求，不保存）。"""
+    from career.es import hr_view
+    ctx, has_es = _hr_context(app_id, job_url, consent, history_id)
+    client_ctx, config = model_session()
+    with client_ctx as client:
+        return hr_view.analyze(client, config, ctx, has_es, language)
+
+
+def hr_chat(messages, app_id=None, job_url=None, analysis=None, language='ja', consent=False, history_id=None):
+    """HR 视角的模拟面谈：本人回答，HR 追问或点评（同步请求，不保存）。"""
+    from career.es import hr_view
+    ctx, _ = _hr_context(app_id, job_url, consent, history_id)
+    client_ctx, config = model_session()
+    with client_ctx as client:
+        return hr_view.chat(client, config, messages, ctx, analysis, language)
 
 
 def assist_translate(text, source, target):
@@ -826,3 +888,39 @@ def site_search(query):
               if _hits(terms, {'企业': e.get('company'), '类型': e.get('kind'), '地点': e.get('location'), '备注': e.get('note')}) is not None]
     return {'query': query.strip(), 'jobs': job_items, 'job_count': len(jobs), 'applications': applications[:SEARCH_LIMIT],
             'records': records[:SEARCH_LIMIT], 'events': events[-SEARCH_LIMIT:]}
+
+
+# ---------- 历史投递（已收到拒信） ----------
+
+def history_snapshot(submission):
+    """「已收到拒信」时保存的快照：求职记录、岗位详情（全部字段、JD、岗位分析、相关性）、ES 申请与各版本、日程、邮件通知。"""
+    from career.jobs import mail_watch, schedule
+    url = submission.get('job_url')
+    snapshot = {'submission': submission, 'job_detail': None, 'es': None, 'events': [], 'notices': []}
+    if url:
+        try:
+            snapshot['job_detail'] = job_detail(url)
+        except ValueError:  # 岗位已不在岗位库（如手动添加的库外岗位）
+            pass
+        app = apps.find_application(url, DEFAULT_DB)
+        if app:
+            info = apps.history(app['id'], DEFAULT_DB)
+            versions = []
+            for v in info['versions']:
+                try:
+                    versions.append(apps.get_version(app['id'], v['version'], DEFAULT_DB))
+                except ValueError:
+                    pass
+            snapshot['es'] = {'application': info['application'], 'versions': versions, 'events': info['events']}
+        snapshot['events'] = schedule.for_job(url, DEFAULT_DB)
+    snapshot['notices'] = [n for n in mail_watch.notices(DEFAULT_DB, include_dismissed=True) if n.get('submission_id') == submission['id']]
+    return snapshot
+
+
+def reject_submission(sub_id):
+    """已收到拒信：保存快照到历史投递，并从求职记录中删除。"""
+    from career.jobs import history, submissions
+    submission = next((s for s in submissions.list_submissions(DEFAULT_DB) if s['id'] == sub_id), None)
+    if submission is None:
+        raise LookupError(f'没有求职记录 {sub_id}')
+    return {'history_id': history.archive(submission, history_snapshot(submission), DEFAULT_DB)}

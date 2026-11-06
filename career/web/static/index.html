@@ -18,9 +18,8 @@
     <a href="#/job" data-tab="job">岗位详情</a>
     <a href="#/es" data-tab="es">ES</a>
     <a href="#/records" data-tab="records">求职记录</a>
+    <a href="#/history" data-tab="history">历史投递</a>
     <a href="#/favorites" data-tab="favorites">我的收藏</a>
-    <a href="#/schedule" data-tab="schedule">日程安排</a>
-    <a href="#/profile" data-tab="profile">个人信息</a>
   </nav>
   <div class="top-actions">
     <button class="ghost" id="wallpaper-button" title="设置网页壁纸">壁纸</button>
@@ -40,8 +39,16 @@
   </select>
   <input id="search-input" type="search" autocomplete="off" placeholder="搜索岗位、企业、ES、求职记录、日程……（按 / 键快速聚焦）">
   <button type="submit">搜索</button>
+  <nav class="tabs tabs-side" aria-label="日程与个人信息">
+    <a href="#/schedule" data-tab="schedule">日程安排</a>
+    <a href="#/profile" data-tab="profile">个人信息</a>
+  </nav>
 </form>
 <div id="notices" class="notices" hidden></div>
+<nav id="quick-nav" class="quick-nav" aria-label="快速导航" hidden>
+  <button type="button" class="quick-nav-head" id="quick-nav-toggle" aria-expanded="true"><span class="chev" aria-hidden="true">▾</span>快速导航</button>
+  <ol id="quick-nav-list"></ol>
+</nav>
 <main id="view" class="view"></main>
 <aside id="console" class="console" hidden>
   <div class="console-head">
@@ -65,6 +72,7 @@
   <button type="button" data-assist="chat" title="和 AI 聊天：ES 写法、面试、企业研究等">AI询问</button>
   <button type="button" data-assist="translate" title="日语 / 中文 / 英语等互译">翻译</button>
   <button type="button" data-assist="analysis" title="正在看的岗位（岗位详情）或申请（ES）的四角色岗位分析">岗位分析</button>
+  <button type="button" data-assist="hr" title="AI 扮演该企业的 HR：想看到的求职者样貌、读你的 ES 后的疑问，并模拟面谈">HR视角</button>
 </nav>
 <aside id="assist" class="assist" hidden>
   <div class="console-head">
@@ -88,6 +96,18 @@
     </form>
   </section>
   <section id="assist-analysis" class="assist-body analysis-body" data-for="analysis"></section>
+  <section id="assist-hr" class="assist-body" data-for="hr">
+    <div id="hr-start" class="hr-start"></div>
+    <div id="hr-log" class="chat-log"></div>
+    <form id="hr-form" class="chat-form" hidden>
+      <div class="row hr-quick"><button type="button" class="ghost small" data-hr-say="请点评我刚才的回答：哪里能打消你的疑问，哪里还会让你担心，怎么改更好。">请HR点评</button>
+        <button type="button" class="ghost small" data-hr-say="次の質問をお願いします。">下一个问题</button>
+        <button type="button" class="ghost small" id="hr-restart">重新开始</button></div>
+      <textarea id="hr-input" rows="3" placeholder="以求职者的身份回答 HR，Enter 发送，Shift+Enter 换行"></textarea>
+      <div class="row" style="justify-content:space-between"><span class="muted small">每次发言调用一次模型；对话不保存</span>
+        <button type="submit" id="hr-send">发送</button></div>
+    </form>
+  </section>
   <section id="assist-translate" class="assist-body" data-for="translate">
     <div class="translate-langs">
       <select id="tr-source" aria-label="原文语言"></select>

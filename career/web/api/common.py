@@ -60,6 +60,7 @@ class FilterForm(Form):
     title_group: Words = None  # 岗位名类别（网页）
     industry: Words = None  # 业界类别（网页）
     exclude: Words = None  # 排除：原文写了这些选考环节的岗位（网页）
+    size: Words = None  # 企业规模偏好（模糊：优先，不排除规模未知）
     keyword: Words = None
     content_keyword: Words = None
 

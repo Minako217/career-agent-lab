@@ -45,6 +45,11 @@ def edit_submission(sub_id: int, body: StatusFields):
     return {'item': submissions.update(sub_id, changes, svc.DEFAULT_DB)}
 
 
+@router.post('/{sub_id}/reject', summary='已收到拒信：保存全部信息到历史投递，并从求职记录中删除')
+def reject_submission(sub_id: int):
+    return svc.reject_submission(sub_id)
+
+
 @router.post('/{sub_id}/delete', summary='删除记录')
 def delete_submission(sub_id: int):
     from career.jobs import submissions

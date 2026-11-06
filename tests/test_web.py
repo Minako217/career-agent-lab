@@ -161,7 +161,7 @@ class ServerTests(unittest.TestCase):
     def test_api_docs_list_every_page(self):
         spec = json.loads(self.request('GET', '/openapi.json')[1])
         tags = {tag for path in spec['paths'].values() for op in path.values() for tag in op.get('tags', [])}
-        self.assertEqual(tags, {'通用', '岗位提取', '岗位匹配', '岗位详情', 'ES', '求职记录', '日程安排', '个人信息', '我的收藏'})
+        self.assertEqual(tags, {'通用', '岗位提取', '岗位匹配', '岗位详情', 'ES', '求职记录', '日程安排', '个人信息', '我的收藏', '历史投递'})
         self.assertEqual(self.request('GET', '/docs')[0], 200)
 
     def test_blank_form_fields_count_as_unset(self):

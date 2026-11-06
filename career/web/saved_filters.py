@@ -13,7 +13,7 @@ from career.core.paths import PRIVATE
 PATH = PRIVATE / 'saved_filters.json'
 MAX_FILTERS = 30
 TEXT_FIELDS = ('keyword', 'company', 'from_date', 'to_date')
-LIST_FIELDS = ('selection', 'location', 'title_group', 'industry', 'exclude')
+LIST_FIELDS = ('selection', 'location', 'title_group', 'industry', 'exclude', 'size')
 
 
 def load(path=None):

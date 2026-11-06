@@ -274,3 +274,39 @@ def main(argv=None):
 
 if __name__ == '__main__':
     raise SystemExit(main())
+
+
+# ---------- 规模偏好（模糊筛选） ----------
+
+KEEP_TIERS = ('S', 'A')  # 不在偏好规模内、但对我的优先级高的岗位照样保留
+
+
+def prefer(jobs, sizes, path=DEFAULT_DB):
+    """按偏好的企业规模模糊筛选：偏好规模的岗位排在最前，规模未知的其次（不排除），
+    其他规模的岗位只保留对我优先级为 S / A 的（排在最后），其余省略。各组内保持原来的顺序。
+    sizes 为空时原样返回。→ (岗位列表, {preferred, unknown, kept_other, dropped})"""
+    sizes = [s for s in sizes or [] if s in SIZES]
+    if not sizes:
+        return list(jobs), None
+    from career.jobs import targeting
+    groups = {'preferred': [], 'unknown': [], 'kept_other': []}
+    dropped = 0
+    for job, size in zip(jobs, resolve(jobs, path)):
+        if size and size['size'] in sizes:
+            groups['preferred'].append(job)
+        elif not size:
+            groups['unknown'].append(job)
+        elif (targeting.tier_of(job) or {}).get('tier') in KEEP_TIERS:
+            groups['kept_other'].append(job)
+        else:
+            dropped += 1
+    summary = {k: len(v) for k, v in groups.items()} | {'dropped': dropped, 'sizes': sizes}
+    return groups['preferred'] + groups['unknown'] + groups['kept_other'], summary
+
+
+def describe(summary):
+    if not summary:
+        return ''
+    return (f"企业规模优先「{'、'.join(summary['sizes'])}」：{summary['preferred']} 个排在最前；规模未知 {summary['unknown']} 个照常保留；"
+            f"其他规模中对我优先级高（S/A）的 {summary['kept_other']} 个保留在后面"
+            + (f"，其余 {summary['dropped']} 个省略" if summary['dropped'] else ''))

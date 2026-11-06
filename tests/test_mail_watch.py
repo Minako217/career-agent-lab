@@ -100,6 +100,8 @@ class RunTests(unittest.TestCase):
         [notice] = mw.notices(self.db)
         mw.dismiss(notice['id'], self.db)
         self.assertEqual(mw.notices(self.db), [])
+        [old] = mw.notices(self.db, include_dismissed=True)  # 历史通知里仍然有
+        self.assertEqual((old['id'], bool(old['dismissed_at'])), (notice['id'], True))
         with self.assertRaises(LookupError): mw.dismiss(notice['id'], self.db)
         self.assertEqual(mw.load_status()['new'], 0)
         rec = submissions.update(rec['id'], {'awaiting_result': False}, self.db)
@@ -126,6 +128,9 @@ class RunTests(unittest.TestCase):
         result = mw.run(self.db, addresses=['a@gmail.com', 'b@gmail.com', 'c@gmail.com'], open_mailbox=open_mailbox,
                         out=lambda *_: None)
         self.assertEqual(len(result['notices']), 1)  # 两个邮箱里的同一封邮件只通知一次
+        self.assertEqual(result['notices'][0]['mailbox'], 'a@gmail.com')  # 记下在哪个邮箱找到
+        self.assertIn('（a@gmail.com）', mw.notice_text(result['notices'][0]))
+        self.assertEqual(mw.notices(self.db)[0]['mailbox'], 'a@gmail.com')
         self.assertTrue(boxes['c@gmail.com'].queries)  # b 失败后仍检查了 c
         self.assertIn('b@gmail.com', result['error'])
         self.assertEqual([m['address'] for m in mw.load_status()['mailboxes']], ['a@gmail.com', 'b@gmail.com', 'c@gmail.com'])

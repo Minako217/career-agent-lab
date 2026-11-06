@@ -3,7 +3,7 @@
 from fastapi import APIRouter, Path
 
 from career.web import services as svc
-from career.web.api.common import TASKS, Consent, FilterForm, OptionalInt, OptionalStr, require_consent, task_view
+from career.web.api.common import TASKS, Consent, FilterForm, Form, OptionalInt, OptionalStr, require_consent, task_view
 
 router = APIRouter(prefix='/api', tags=['岗位匹配'])
 PROFILE_TO_MODEL = '每日推荐会把已确认的个人事实和偏好发送给模型；请先勾选同意'
@@ -48,6 +48,47 @@ def recommendations():
     return {'items': svc.recommendation_list()}
 
 
+class SelectedRecommend(Form):
+    urls: list[str] = []
+    count: OptionalInt = None
+    consent: bool = False
+
+
+@router.post('/recommend/selected', summary='对「浏览岗位」中勾选的岗位做推荐（后台任务；排除已投递完成的岗位）')
+def recommend_selected(body: SelectedRecommend):
+    from career.jobs import recommend_jobs
+    argv, n = svc.recommend_selected_argv(body.data())
+    task = TASKS.start('recommend', f'岗位推荐：勾选的 {n} 个岗位', lambda: recommend_jobs.main(argv), exclusive='model-profile')
+    return task_view(task)
+
+
+class DeleteIds(Form):
+    ids: list[str] = []
+
+
+def _delete_each(ids, fn, label):
+    """逐个删除；先校验全部编号（有无效的就都不删），再删除。返回删除的个数。"""
+    ids = list(dict.fromkeys(i for i in ids if i))
+    if not ids:
+        raise ValueError(f'请先勾选要删除的{label}')
+    for i in ids:
+        fn(i, check_only=True)
+    for i in ids:
+        fn(i)
+    return len(ids)
+
+
+@router.post('/recommendations/delete', summary='删除选中的历史匹配结果（可多选）')
+def delete_recommendations(body: DeleteIds):
+    return {'deleted': _delete_each(body.ids, svc.delete_recommendation, '匹配结果')}
+
+
+@router.post('/daily/records/delete', summary='删除选中的每日推荐运行记录（可多选，不删除生成的匹配结果）')
+def delete_daily_records(body: DeleteIds):
+    from career import daily
+    return {'deleted': _delete_each(body.ids, daily.delete_record, '运行记录')}
+
+
 @router.get('/recommendations/{run_id}', summary='一次匹配结果的详情')
 def recommendation(run_id: str = Path(pattern=r'^[\w.-]+$')):
     return svc.recommendation(run_id)
@@ -63,7 +104,10 @@ def upcoming_deadlines(days: int = 14):
 def daily_status():
     from career import daily
     platforms = list(dict.fromkeys(daily.PLATFORMS + [p for r in svc.collect_runs() for p in r['platforms']]))
-    return {'schedule': daily.schedule(), 'recent': daily.history(7), 'settings': daily.load_settings(),
+    recent = daily.history(7)
+    for r in recent:  # 生成的匹配结果被删除时，网页上不再链接
+        r['recommendation_exists'] = bool(r.get('recommendation')) and (svc.RECOMMEND_ROOT / r['recommendation'] / 'recommendations.json').exists()
+    return {'schedule': daily.schedule(), 'recent': recent, 'settings': daily.load_settings(),
             'sources': daily.SOURCES, 'collect_platforms': daily.PLATFORMS, 'platforms': platforms}
 
 

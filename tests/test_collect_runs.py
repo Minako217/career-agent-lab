@@ -87,6 +87,17 @@ class FacetTests(unittest.TestCase):
         self.assertFalse(steps['ES/书类审查']['excludable'])
         self.assertNotIn('ES/书类审查', c.GROUPS['排除'])  # 只在详情页标出，不作为排除条件
 
+    def test_match_page_passes_the_same_filters_to_recommend(self):
+        argv = svc.recommend_argv({'consent': True, 'title_group': ['SE/系统工程'], 'industry': 'IT', 'exclude': ['SPI/网测'],
+                                   'size': ['中厂', '中小厂'], 'company': 'A社'})
+        pairs = list(zip(argv, argv[1:]))
+        for pair in [('--title-group', 'SE/系统工程'), ('--industry', 'IT'), ('--exclude', 'SPI/网测'),
+                     ('--size', '中厂'), ('--size', '中小厂'), ('--company', 'A社')]:
+            self.assertIn(pair, pairs)
+        from career.jobs import categories
+        jobs = self.jobs()
+        self.assertEqual([j['url'] for j in categories.filter_jobs(jobs, {'岗位名': ['SE/系统工程']})], ['u1'])
+
     def test_exclude_drops_jobs_that_mention_the_step(self):
         from career.jobs import categories as c
         self.assertTrue(c.mentions('coding test', '一次選考（スキルシート＆コーディングテスト）'))

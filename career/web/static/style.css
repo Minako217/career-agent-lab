@@ -174,7 +174,7 @@ details > summary { cursor: pointer; color: var(--accent); margin: 6px 0; }
 .toast.bad { background: var(--bad); color: #fff; }
 
 /* ES 页面右侧：AI询问 / 翻译 */
-.assist-rail { position: fixed; right: 0; top: 40%; display: flex; flex-direction: column; gap: 6px; z-index: 25; }
+.assist-rail { position: fixed; right: 0; top: 24%; display: flex; flex-direction: column; gap: 6px; z-index: 25; }
 .assist-rail button { writing-mode: vertical-rl; padding: 12px 7px; border-radius: 8px 0 0 8px; letter-spacing: 2px;
   box-shadow: 0 2px 8px rgba(0, 0, 0, .15); }
 .assist-rail button.active { background: var(--text); color: var(--panel); }
@@ -484,3 +484,109 @@ button.ghost:not(:disabled):active, button.fav:not(:disabled):active, button.siz
 button.ghost.danger:not(:disabled):hover { background: var(--bad-soft); border-color: var(--bad); }
 button:not(.ghost):not(:disabled):active { filter: brightness(.88); }
 button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* HR 视角 */
+#assist-hr { overflow: auto; }
+#assist-hr .chat-log { flex: none; min-height: 120px; }
+.hr-card { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--panel-bg, var(--panel)); font-size: 13px; }
+.hr-who { font-weight: 700; margin-bottom: 6px; }
+.hr-say { margin: 6px 0; }
+.hr-say ul, .hr-qs ol { margin: 4px 0; padding-left: 20px; }
+.hr-say li[title] { text-decoration: underline dotted var(--muted); text-underline-offset: 3px; cursor: help; }
+.hr-qs summary { cursor: pointer; color: var(--accent); }
+.hr-qs li { margin: 8px 0; }
+.hr-msg { border-left: 3px solid var(--warn); }
+.hr-tag { display: inline-block; font-size: 11px; font-weight: 700; color: #fff; background: var(--warn); border-radius: 4px; padding: 0 5px; margin-right: 6px; }
+.hr-quick { gap: 6px; flex-wrap: wrap; }
+.hr-start .consent { margin: 8px 0; }
+
+/* 「查看邮箱」悬停菜单：停留约 0.6 秒后显示，可选在哪个邮箱中搜索 */
+.mail-pick { position: relative; display: inline-block; }
+.mail-menu { position: absolute; top: 100%; left: 0; z-index: 30; display: flex; flex-direction: column; gap: 2px; min-width: 240px;
+  margin-top: 4px; padding: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .18); visibility: hidden; opacity: 0; transition: opacity .15s, visibility 0s linear .15s; }
+.mail-pick::after { content: ''; position: absolute; left: 0; right: 0; top: 100%; height: 6px; }  /* 鼠标移向菜单时不中断悬停 */
+.mail-pick:hover .mail-menu, .mail-pick:focus-within .mail-menu { visibility: visible; opacity: 1; transition: opacity .15s .6s, visibility 0s linear .6s; }
+.mail-menu a { padding: 5px 8px; border-radius: 6px; color: var(--text); white-space: nowrap; }
+.mail-menu a:hover { background: color-mix(in srgb, var(--text) 10%, transparent); text-decoration: none; }
+.mail-notice .mail-menu { left: auto; right: 0; }  /* 提醒栏在页面右侧，菜单向左展开 */
+
+/* 邮件检查：历史通知 */
+.mw-history { margin: 8px 0; }
+.mw-history summary { cursor: pointer; color: var(--accent); font-size: 13px; }
+.mw-history-list { margin-top: 8px; }
+.mw-history-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.mw-history-table th, .mw-history-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.mw-history-table tr.muted td { color: var(--muted); }
+.mw-history-table .mail-menu { left: auto; right: 0; }
+.mw-history-table th, .mw-history-table td:nth-child(1), .mw-history-table td:nth-child(5), .mw-history-table td:nth-child(6), .mw-history-table td:nth-child(7) { white-space: nowrap; }
+
+/* 求职记录：已收到拒信；历史投递 */
+.await-row td:last-child { position: relative; padding-right: 110px; }
+.await-row .reject-btn { position: absolute; right: 8px; bottom: 8px; }  /* 已收到拒信：每条记录的右下角 */
+.hist-version { margin: 8px 0; border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; background: var(--panel-bg, var(--panel)); }
+.hist-version summary { cursor: pointer; font-weight: 600; }
+.hist-qa { margin: 10px 0; }
+.hist-q { font-weight: 600; }
+.hist-a { white-space: pre-wrap; margin: 4px 0; padding: 8px 10px; border-left: 3px solid var(--accent); background: var(--bg); border-radius: 0 6px 6px 0; }
+
+/* 搜索栏右侧（「模型」下方）的导航：日程安排、个人信息 */
+.searchbar .tabs-side { flex: none; margin-left: auto; overflow: visible; }
+
+/* 侧边栏各选项的颜色（打开中的选项仍为深色） */
+.assist-rail button[data-assist="chat"] { background: #2f6fec; border-color: #2f6fec; }
+.assist-rail button[data-assist="translate"] { background: #0f9d8a; border-color: #0f9d8a; }
+.assist-rail button[data-assist="analysis"] { background: #8a4fd8; border-color: #8a4fd8; }
+.assist-rail button[data-assist="hr"] { background: #e0732a; border-color: #e0732a; }
+.assist-rail button.active { background: var(--text); border-color: var(--text); color: var(--panel); }
+.chip.prefer input:checked + span { background: var(--ok); border-color: var(--ok); }  /* 企业规模偏好（优先，不排除） */
+
+/* 筛选条件的折叠（岗位提取的浏览岗位、岗位匹配）：折叠时只隐藏条件表单，结果照常显示 */
+.filter-fold-head { display: flex; align-items: baseline; gap: 10px; margin: 2px 0 8px; }
+.filter-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+.card.folded .filter-fold-head .chev { transform: rotate(-90deg); }
+
+/* 浏览岗位：勾选岗位做推荐 */
+.pick-bar { position: sticky; top: var(--header-h); z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px;
+  margin: 6px 0 8px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.job-pick { width: auto; margin-right: 8px; vertical-align: middle; transform: scale(1.15); }
+.daily-record [data-delete-daily] { margin-left: 6px; }
+
+/* 多选删除：最近运行、历史匹配 */
+.bulk-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 6px 0; }
+.bulk-head h3 { margin: 0; }
+.daily-record input[data-pick] { width: auto; margin-right: 6px; }
+#rec-bulk { margin: 6px 0 10px; }
+#rec-bulk summary { cursor: pointer; color: var(--bad); font-size: 13px; }
+.bulk-list { list-style: none; margin: 4px 0; padding: 0; max-height: 260px; overflow: auto; }
+.bulk-list li { padding: 3px 0; }
+.bulk-list input { width: auto; }
+
+/* 各页面的标题与说明：放大；有壁纸时加半透明磨砂底和文字描边，不论壁纸颜色都看得清 */
+.page-head h1 { font-size: 26px; line-height: 1.3; margin-bottom: 6px; }
+.page-head > p, .page-head > .muted { font-size: 15px; line-height: 1.6; color: var(--text); opacity: .82; margin: 0; }
+body.has-wallpaper .page-head { padding: 12px 16px; border-radius: var(--radius);
+  background: color-mix(in srgb, var(--panel) 78%, transparent); backdrop-filter: blur(8px) saturate(1.2);
+  -webkit-backdrop-filter: blur(8px) saturate(1.2); box-shadow: 0 2px 10px rgba(0, 0, 0, .08); }
+body.has-wallpaper .page-head h1, body.has-wallpaper .page-head > p, body.has-wallpaper .page-head > .muted {
+  opacity: 1; text-shadow: 0 0 6px color-mix(in srgb, var(--panel) 85%, transparent); }
+
+/* 快速导航：网页左侧，列出当前页面的模块；宽度不够时收在左边缘 */
+.quick-nav { position: fixed; left: 12px; top: calc(var(--header-h) + 16px); z-index: 20; width: 168px; max-height: calc(100vh - var(--header-h) - 40px);
+  overflow: auto; padding: 8px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel-bg, var(--panel));
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); box-shadow: 0 4px 16px rgba(0, 0, 0, .08); font-size: 13px; }
+.quick-nav-head { display: flex; align-items: center; gap: 6px; width: 100%; padding: 2px 4px; border: 0; background: none; color: var(--text);
+  font-weight: 700; font-size: 13px; }
+.quick-nav-head .chev { font-size: 11px; color: var(--muted); transition: transform .15s; }
+.quick-nav.folded { width: auto; }
+.quick-nav.folded .chev { transform: rotate(-90deg); }
+.quick-nav.folded ol { display: none; }
+.quick-nav ol { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
+.quick-nav a { display: block; padding: 4px 8px; border-radius: 6px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quick-nav a:hover { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); text-decoration: none; }
+.quick-nav a.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.view .card, .view .page-head { scroll-margin-top: calc(var(--header-h) + 12px); }
+.nav-flash { animation: nav-flash 1.2s ease-out; }
+@keyframes nav-flash { 0% { box-shadow: 0 0 0 3px var(--accent); } 100% { box-shadow: 0 0 0 3px transparent; } }
+/* 页面两侧空间不足时默认收起，只显示「快速导航」按钮 */
+@media (max-width: 1500px) { .quick-nav:not(:hover):not(:focus-within) ol { display: none; } .quick-nav:not(:hover):not(:focus-within) { width: auto; } }

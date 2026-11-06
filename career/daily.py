@@ -17,6 +17,7 @@
 import argparse
 from datetime import datetime
 import json
+import re
 import os
 from pathlib import Path
 import plistlib
@@ -203,12 +204,24 @@ def notify(record):
 
 def history(limit=14, daily_root=DAILY_ROOT):
     items = []
-    for path in sorted(daily_root.glob('*.json'), reverse=True)[:limit]:
+    runs = [p for p in Path(daily_root).glob('*.json') if re.fullmatch(r'\d{8}_\d{6}', p.stem)]  # 不含 settings.json
+    for path in sorted(runs, reverse=True)[:limit]:
         try:
             items.append(dict(json.loads(path.read_text(encoding='utf-8')), id=path.stem))
         except (OSError, ValueError):
             continue
     return items
+
+
+def delete_record(record_id, daily_root=DAILY_ROOT, check_only=False):
+    """删除一条「最近运行」记录（只删运行记录，不删它生成的匹配结果）。"""
+    if not re.fullmatch(r'\d{8}_\d{6}', record_id or ''):
+        raise ValueError('运行记录编号无效')
+    path = Path(daily_root) / f'{record_id}.json'
+    if not path.exists():
+        raise LookupError(f'没有运行记录 {record_id}')
+    if not check_only:
+        path.unlink()
 
 
 def plist_payload(hour, minute, extra_args):

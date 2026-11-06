@@ -88,6 +88,23 @@ class CompanySizeTests(unittest.TestCase):
         self.assertEqual([j['company'] for j in cs.unknown_companies(jobs, self.db)], ['B社'])
 
 
+class PreferTests(unittest.TestCase):
+    def test_prefer_orders_and_keeps_unknown_and_high_fit(self):
+        jobs = [{'company': 'Big', 'title': '営業職'}, {'company': 'Small', 'title': 'システムエンジニア'},
+                {'company': 'Mid', 'title': 'SE'}, {'company': 'Nobody', 'title': '営業'},
+                {'company': 'Big2', 'title': 'プログラマー'}]
+        sizes = {'big': '大厂', 'small': '小厂', 'mid': '中厂', 'big2': '大厂'}
+        fake = lambda js, path=None: [{'size': sizes[cs.company_key(j['company'])]} if cs.company_key(j['company']) in sizes else None for j in js]
+        from unittest.mock import patch
+        with patch.object(cs, 'resolve', side_effect=fake):
+            kept, summary = cs.prefer(jobs, ['中厂'])
+        # 中厂在前，规模未知其次，其他规模只保留 S/A（小厂的 SE=S、大厂的 PG=A），大厂的营业职省略
+        self.assertEqual([j['company'] for j in kept], ['Mid', 'Nobody', 'Small', 'Big2'])
+        self.assertEqual(summary['dropped'], 1)
+        self.assertIn('中厂', cs.describe(summary))
+        self.assertEqual(cs.prefer(jobs, []), (jobs, None))
+
+
 class PriorityTests(unittest.TestCase):
     def test_tiers_and_outside_targets(self):
         from career.web import services as svc
