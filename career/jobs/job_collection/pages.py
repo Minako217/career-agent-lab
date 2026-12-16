@@ -4,7 +4,7 @@ import re
 from urllib.parse import urljoin, urlparse, urldefrag
 from bs4 import BeautifulSoup
 from markdownify import markdownify
-from career.jobs.collect_jobs import parse_detail, load_list
+from career.jobs.collect_jobs import DETAIL, parse_detail, load_list
 from career.jobs.web_jd import fetch_page
 
 
@@ -144,8 +144,15 @@ class Browser:
 
 def listing(url, browser, config=None):
     from career.jobs import sources
-    if is_gaishi(url): return load_list(url)
-    if (source := sources.for_url(url)): return source.listing(url, max_corps=(config or {}).get('max_corps') or source.MAX_CORPS)
+    path = urlparse(url).path
+    # 直接给了单个岗位的详情页：只提取这一个岗位，不当作列表页读取
+    if is_gaishi(url):
+        if DETAIL.fullmatch(path): return [dict(url=f'https://gaishishukatsu.com{path.rstrip("/")}',title=None,company=None)], ''
+        return load_list(url)
+    if (source := sources.for_url(url)):
+        if getattr(source,'DETAIL',None) and source.DETAIL.fullmatch(path):
+            return [dict(url=urldefrag(url)[0].split('?')[0].rstrip('/'),title=None,company=None)], ''
+        return source.listing(url, max_corps=(config or {}).get('max_corps') or source.MAX_CORPS)
     page = browser.fetch(url)
     jobs = discover(page['html_bytes'],page['metadata']['final_url'],config)
     if not jobs:

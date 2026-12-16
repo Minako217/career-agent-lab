@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from email.message import EmailMessage
 from pathlib import Path
 import tempfile
@@ -9,12 +9,18 @@ from career.jobs import mail_watch as mw
 from career.jobs import submissions
 
 
-def raw_mail(subject, body, sent='Wed, 05 Nov 2026 10:00:00 +0900', message_id='<a1@example.jp>', html=False):
+def raw_mail(subject, body, sent='Wed, 05 Nov 2026 10:00:00 +0900', message_id='<a1@example.jp>', html=False,
+             sender='株式会社ラクーン 採用担当 <saiyo@raccoon.co.jp>'):
     m = EmailMessage()
-    m['Subject'], m['From'], m['Date'], m['Message-ID'] = subject, '採用担当 <saiyo@raccoon.co.jp>', sent, message_id
+    m['Subject'], m['From'], m['Date'], m['Message-ID'] = subject, sender, sent, message_id
     m.set_content(body, subtype='html' if html else 'plain')
     return bytes(m)
 
+
+
+def soon():
+    """开始等待结果之后收到的邮件日期（相对现在，测试不随日期失效）。"""
+    return (datetime.now().astimezone() + timedelta(hours=1)).strftime('%a, %d %b %Y %H:%M:%S %z')
 
 class RuleTests(unittest.TestCase):
     def test_company_terms(self):
@@ -38,6 +44,13 @@ class RuleTests(unittest.TestCase):
     def test_query_uses_tick_date_and_excludes_own_mail(self):
         record = {'company': 'レバレジーズ（エンジニア）', 'awaiting_since': '2026-11-04T20:15:00+09:00'}
         self.assertEqual(mw.gmail_query(record), 'after:2026/11/04 ("レバレジーズ") -from:me')
+
+    def test_company_must_be_in_sender_or_subject(self):
+        smbc = {'sender': '三井住友銀行 採用事務局 <smbc@disc.co.jp>', 'subject': '【SMBC】説明会のご案内'}
+        self.assertFalse(mw.from_company(smbc, 'フリー（エンジニア）'))  # 正文里有「フリー」也不算
+        self.assertTrue(mw.from_company({'sender': '株式会社PKSHA Technology 採用担当 <x@hrmos.co>', 'subject': '期日について'},
+                                        'PKSHATechnology（エンジニア）'))
+        self.assertTrue(mw.from_company({'sender': 'noreply <a@b.jp>', 'subject': '【フリー株式会社】一次面接のご案内'}, 'フリー'))
 
     def test_classify(self):
         self.assertEqual(mw.classify('【ラクーン】一次面接のご案内', ''), ['面试通知'])
@@ -70,14 +83,18 @@ class RunTests(unittest.TestCase):
         self.db = Path(self.dir.name) / 'master.sqlite3'
         self.status = patch.object(mw, 'STATUS_FILE', Path(self.dir.name) / 'status.json')
         self.status.start()
+        self.settings = patch.object(mw, 'WATCH_SETTINGS', Path(self.dir.name) / 'settings.json')  # 不读本机的真实设定
+        self.settings.start()
 
     def tearDown(self):
+        self.settings.stop()
         self.status.stop()
         self.dir.cleanup()
 
     def test_no_waiting_records_never_logs_in(self):
         submissions.record('es_done', company='ラクーン', title='Webエンジニア', path=self.db)
-        result = mw.run(self.db, address='me@gmail.com', open_mailbox=lambda a: self.fail('不应登录'), out=lambda *_: None)
+        result = mw.run(self.db, address='me@gmail.com', open_mailbox=lambda a: self.fail('不应登录'), out=lambda *_: None,
+                        scouts=False)  # 不找 Scout 时：没有等待结果的记录就不登录
         self.assertEqual((result['checked'], result['notices']), (0, []))
 
     def test_finds_new_notices_once_and_skips_old_or_unrelated(self):
@@ -85,11 +102,12 @@ class RunTests(unittest.TestCase):
         rec = submissions.update(rec['id'], {'awaiting_result': True}, self.db)
         self.assertTrue(rec['awaiting_result'])
         since = datetime.fromisoformat(rec['awaiting_since'])
-        later = 'Sat, 05 Dec 2026 10:00:00 +0900'
+        later = soon()
         before = since.replace(year=since.year - 1).strftime('%a, %d %b %Y %H:%M:%S %z')
         box = FakeMailbox([raw_mail('一次面接のご案内', 'ラクーンです。', later, '<new@x>'),
                            raw_mail('選考結果のご連絡', 'ラクーンです。', before, '<old@x>'),
-                           raw_mail('会社説明会のお知らせ', 'ラクーンです。', later, '<news@x>')])
+                           raw_mail('会社説明会のお知らせ', 'ラクーンです。', later, '<news@x>'),
+                           raw_mail('一次面接のご案内', 'ラクーンも参加します。', later, '<other@x>', sender='他社 採用 <a@other.jp>')])
         out = []
         result = mw.run(self.db, address='me@gmail.com', open_mailbox=lambda a: box, out=out.append)
         self.assertTrue(box.closed)
@@ -119,7 +137,7 @@ class RunTests(unittest.TestCase):
     def test_several_mailboxes_continue_after_one_fails_and_count_mail_once(self):
         rec = submissions.record('es_done', company='ラクーン', path=self.db)
         submissions.update(rec['id'], {'awaiting_result': True}, self.db)
-        mail = raw_mail('一次面接のご案内', 'ラクーンです。', 'Sat, 05 Dec 2026 10:00:00 +0900', '<same@x>')
+        mail = raw_mail('一次面接のご案内', 'ラクーンです。', soon(), '<same@x>')
         boxes = {'a@gmail.com': FakeMailbox([mail]), 'c@gmail.com': FakeMailbox([mail])}
         def open_mailbox(address):
             if address not in boxes:
@@ -141,9 +159,9 @@ class SettingsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / 'settings.json'
             with patch.object(mw, 'mail_address', return_value='me@gmail.com'):
-                self.assertEqual(mw.load_settings(path), {'addresses': ['me@gmail.com'], 'times': ['09:00']})
+                self.assertEqual(mw.load_settings(path), {'addresses': ['me@gmail.com'], 'times': ['09:00'], 'scouts': True})
             saved = mw.save_settings(['a@gmail.com', ' A@gmail.com ', 'b@gmail.com'], ['18:00', '7:05', '18:00', ''], path)
-            self.assertEqual(saved, {'addresses': ['a@gmail.com', 'b@gmail.com'], 'times': ['07:05', '18:00']})
+            self.assertEqual(saved, {'addresses': ['a@gmail.com', 'b@gmail.com'], 'times': ['07:05', '18:00'], 'scouts': True})
             self.assertEqual(mw.load_settings(path), saved)
         for bad in (['25:00'], [], [f'{h:02d}:00' for h in range(7)]):
             with self.assertRaises(ValueError):
@@ -159,3 +177,47 @@ class SettingsTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class GmailLoginTests(unittest.TestCase):
+    """连接数满时等一会儿重试一次；登录失败的连接要关掉；报错说明不是密码问题。"""
+    def fake(self, failures):
+        import imaplib
+        made = []
+
+        class Conn:
+            def __init__(self, host, timeout=None):
+                self.closed = False
+                made.append(self)
+
+            def login(self, address, secret):
+                if failures:
+                    raise imaplib.IMAP4.error(failures.pop(0))
+
+            def shutdown(self):
+                self.closed = True
+
+            def list(self):
+                return 'OK', [b'(\\HasNoChildren \\All) "/" "[Gmail]/All Mail"']
+
+            def select(self, box, readonly=False):
+                self.selected = (box, readonly)
+        return Conn, made
+
+    def test_busy_then_ok(self):
+        Conn, made = self.fake([b'[ALERT] Too many simultaneous connections. (Failure)'])
+        waits = []
+        box = mw.Gmail('a@gmail.com', 'x', connect=Conn, wait=waits.append)
+        self.assertEqual((len(made), made[0].closed, waits), (2, True, [mw.BUSY_RETRY_SECONDS]))
+        self.assertEqual(box.imap.selected, ('"[Gmail]/All Mail"', True))
+
+    def test_busy_twice_and_bad_password(self):
+        busy = b'[ALERT] Too many simultaneous connections. (Failure)'
+        Conn, made = self.fake([busy, busy])
+        with self.assertRaisesRegex(ValueError, '不是密码问题'):
+            mw.Gmail('a@gmail.com', 'x', connect=Conn, wait=lambda s: None)
+        self.assertTrue(all(c.closed for c in made))
+        Conn, made = self.fake([b'[AUTHENTICATIONFAILED] Invalid credentials (Failure)'])
+        with self.assertRaisesRegex(ValueError, '应用专用密码'):
+            mw.Gmail('a@gmail.com', 'x', connect=Conn, wait=lambda s: self.fail('不应重试'))
+        self.assertEqual(len(made), 1)

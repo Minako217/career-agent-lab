@@ -194,7 +194,21 @@ def start_url(ref, db=DEFAULT_DB):
             return ref, None
     else:
         raise ValueError('请提供申请 ID 或以 http(s):// 开头的链接')
-    return app['es_url'] or app['job_url'], app
+    if app['es_url']:
+        return app['es_url'], app
+    return job_page_url(app['job_url'], db), app
+
+
+def job_page_url(job_url, db=DEFAULT_DB):
+    """岗位页面的真实网址：Scout 岗位在岗位库里的键 https://scout.local/… 不是网址，改为打开那封 Scout 的原页面。"""
+    if not (job_url or '').startswith('https://scout.local/'):
+        return job_url
+    from career.scout.store import scout_page_url
+    url = scout_page_url(job_url, db)
+    if not url:
+        raise ValueError('这个申请来自 Scout，但没有记录 Scout 原页面的链接：请先登记 ES 页面链接，'
+                         '或在 Scout 管理页补全原页面链接；也可以用截图或邮件读取题目')
+    return url
 
 
 def main(argv=None):
@@ -210,7 +224,9 @@ def main(argv=None):
         return 1
     if app:
         print(f"申请 {app['id']}：{app['company'] or ''} {app['title'] or ''}")
-    if app and not app['es_url']:
+    if app and not app['es_url'] and url != app['job_url']:
+        print('尚未登记 ES 入口，先打开这封 Scout 的原页面：请在页面上找到 ES / エントリー 的链接进入 ES 页面，再读取当前页。')
+    elif app and not app['es_url']:
         print(f"尚未登记 ES 入口，先打开岗位页面；可先运行 python -m career es-check {app['id']} 查找入口。")
     print('打开：', url)
     from career.es.es_capture import on_capture_for

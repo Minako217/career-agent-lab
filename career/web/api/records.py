@@ -1,9 +1,11 @@
 """求职记录：投递的企业与投递状态、后续邮件、ES 三项情况。"""
 
-from fastapi import APIRouter
+from urllib.parse import quote
+
+from fastapi import APIRouter, Response
 
 from career.web import services as svc
-from career.web.api.common import Form, OptionalStr
+from career.web.api.common import TASKS, Consent, Form, OptionalStr, require_consent, task_view
 
 router = APIRouter(prefix='/api/submissions', tags=['求职记录'])
 
@@ -27,6 +29,28 @@ def list_submissions():
     from career.jobs import submissions
     return {'items': submissions.list_submissions(svc.DEFAULT_DB),
             'fields': {k: {'label': label, 'choices': choices} for k, (label, choices) in submissions.STATUS_FIELDS.items()}}
+
+
+@router.get('/export', summary='导出 Excel：求职记录与历史投递一览，每家已收到拒信的企业一张 ES 题目与写法记录表',
+            description='lang=ja 为日文版：固定文字换成日文，中文说明用已保存的译文（不调用模型；没有译文的保留中文）。')
+def export_submissions(lang: str = 'zh'):
+    if lang not in ('zh', 'ja'):
+        raise ValueError('导出语言只能是 zh 或 ja')
+    name, data = svc.records_export(lang)
+    return Response(data, media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', headers={
+        'Content-Disposition': f"attachment; filename=\"career-records-{lang}.xlsx\"; filename*=UTF-8''{quote(name)}",
+        'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
+
+
+@router.get('/export/pending', summary='日文版还需要翻译的中文文字（段数、字数）')
+def export_pending():
+    return svc.records_export_pending()
+
+
+@router.post('/export/translate', summary='把日文版需要的中文文字交给模型翻译并保存（后台任务，需同意）')
+def export_translate(body: Consent):
+    require_consent(body.consent, '翻译会把岗位信息和 ES 的写法说明等中文文字发送给所选模型；请先勾选同意')
+    return task_view(TASKS.start('records-translate', '导出日文版：翻译中文文字', svc.records_export_translate))
 
 
 @router.post('', summary='记录投递（同一岗位链接则更新）')

@@ -37,8 +37,10 @@ def validate_scout_evidence(result, jd_text):
         raise ValueError("截止时间与依据必须同时提供或同时为 None")
     if deadline is not None:
         # 多批次时依据跨多行：逐行核对出自原文（忽略空白差异），日期逐个核对出自依据，不要求整段逐字一致。
-        source = squash(jd_text)
-        missing = [line for line in re.split(r'[\n；;]', evidence) if squash(line) and squash(line) not in source]
+        # 也不计冒号：模型常把分两行的「标题」和「日期」合成「标题：日期」，冒号不承载事实，文字和日期仍须出自原文。
+        loose = lambda text: squash(text).replace(':', '')  # NFKC 后全角「：」也是 ':'
+        source = loose(jd_text)
+        missing = [line for line in re.split(r'[\n；;]', evidence) if loose(line) and loose(line) not in source]
         if missing:
             raise ValueError(f"截止时间依据不在 JD 原文中：{missing[0][:80]}")
         dates = deadline_dates(deadline)

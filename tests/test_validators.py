@@ -27,6 +27,16 @@ class ScoutEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '同时'):
             scout('2026年11月20日', None)
 
+    def test_heading_and_date_joined_with_a_colon(self):
+        # 原文标题和日期分两行，模型引用时合成一行并加冒号：冒号不计，文字和日期仍须出自原文
+        jd = '## 平台申请截止日期（优先保留）\n2026-12-10\n\n## 其他平台字段\n'
+        for evidence in ('平台申请截止日期（优先保留）：2026-12-10', '平台申请截止日期（优先保留）: 2026-12-10'):
+            validate_scout_evidence({'deadline': '2026-12-10', 'evidence': evidence}, jd)
+        with self.assertRaisesRegex(ValueError, '不在 JD 原文'):
+            validate_scout_evidence({'deadline': '2026-12-11', 'evidence': '平台申请截止日期（优先保留）：2026-12-11'}, jd)
+        with self.assertRaisesRegex(ValueError, '不在 JD 原文'):
+            validate_scout_evidence({'deadline': '2026-12-10', 'evidence': '本選考締切：2026-12-10'}, jd)
+
     def test_text_deadline_without_date(self):
         # 无具体日期时按整段文字核对
         validate_scout_evidence({'deadline': '随時', 'evidence': 'エントリーは随時受付'}, 'エントリーは随時受付')

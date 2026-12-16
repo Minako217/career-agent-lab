@@ -36,10 +36,16 @@ class ScreenshotTests(unittest.TestCase):
                        'answers': [{'question_id': questions[0]['question_id'], 'answer': '……'}]}
             with self.assertRaisesRegex(ValueError, 'ES 截图'): require_fillable(version)
 
-    def test_save_needs_an_essay_and_valid_page(self):
+    def test_save_needs_a_question_and_valid_page(self):
         with tempfile.TemporaryDirectory() as t:
-            with self.assertRaises(ValueError): es_screenshot.save(1, QUESTIONS[1:2], 1, root=t)
+            with self.assertRaises(ValueError): es_screenshot.save(1, QUESTIONS[2:], 1, root=t)  # 只有空题目
             with self.assertRaises(ValueError): es_screenshot.save(1, QUESTIONS, 0, root=t)
+            with self.assertRaises(ValueError): es_screenshot.save(1, QUESTIONS, 1, root=t, source='bogus')
+            # 只有选择题也能保存（现在选择题、简答题也可以自动填写）；邮件读取的题目标明来源
+            path = es_screenshot.save(1, QUESTIONS[1:2], 1, root=t, source='mail')
+            snap = latest_snapshots(1, t)[0]
+            self.assertEqual((snap['source'], snap['title'], snap['fields'][0]['kind']), ('mail', 'ES 邮件', 'choice'))
+            self.assertEqual(path.parent, Path(t) / 'app1')
 
 
 if __name__ == '__main__':

@@ -1,12 +1,13 @@
-"""2. 岗位匹配：按条件推荐、历次结果、每日自动推荐。"""
+"""2. 岗位匹配：按条件推荐、历次结果、定时任务（定时提取 + 可选的匹配推荐）。"""
 
 from fastapi import APIRouter, Path
 
 from career.web import services as svc
-from career.web.api.common import TASKS, Consent, FilterForm, Form, OptionalInt, OptionalStr, require_consent, task_view
+from career.web.api.common import (TASKS, Consent, FilterForm, Form, OptionalFloat, OptionalInt, OptionalStr,
+                                   require_consent, task_view)
 
 router = APIRouter(prefix='/api', tags=['岗位匹配'])
-PROFILE_TO_MODEL = '每日推荐会把已确认的个人事实和偏好发送给模型；请先勾选同意'
+PROFILE_TO_MODEL = '定时任务开启了匹配推荐，会把已确认的个人事实和偏好发送给模型；请先勾选同意'
 
 
 class RecommendForm(FilterForm):
@@ -15,24 +16,21 @@ class RecommendForm(FilterForm):
     sort_by: OptionalStr = None
 
 
-class DailySettings(Consent):
-    """每日推荐的岗位来源、推荐数和最多评估岗位数（每次开启定时或立即运行时一并保存）。"""
+class ScheduleForm(Consent):
+    """定时任务：时间、频次、提取链接，以及提取后是否接着匹配推荐（「岗位提取」「岗位匹配」两页共用）。"""
+    enabled: bool = False
+    times: list[str] = []
+    every_days: OptionalInt = None
+    urls: list[str] = []
+    limit: OptionalInt = None
+    delay: OptionalFloat = None
+    recommend: bool = False
     source: str = 'collect'
     platforms: list[str] = []
     days: OptionalInt = None
     run_ids: list[int] = []
     count: OptionalInt = None
     max_jobs: OptionalInt = None
-
-
-class DailySchedule(DailySettings):
-    enabled: bool = False
-    time: OptionalStr = None
-
-
-def save_daily_settings(body):
-    from career import daily
-    return daily.save_settings({k: getattr(body, k) for k in daily.DEFAULT_SETTINGS})
 
 
 @router.post('/recommend', summary='开始匹配（后台任务，需同意发送个人信息）')
@@ -100,35 +98,49 @@ def upcoming_deadlines(days: int = 14):
     return {'items': deadlines.reminders(days, svc.DEFAULT_DB, svc.RECOMMEND_ROOT)}
 
 
-@router.get('/daily', summary='每日自动推荐的定时与最近运行')
+@router.get('/daily', summary='定时任务的最近运行')
 def daily_status():
     from career import daily
-    platforms = list(dict.fromkeys(daily.PLATFORMS + [p for r in svc.collect_runs() for p in r['platforms']]))
     recent = daily.history(7)
     for r in recent:  # 生成的匹配结果被删除时，网页上不再链接
         r['recommendation_exists'] = bool(r.get('recommendation')) and (svc.RECOMMEND_ROOT / r['recommendation'] / 'recommendations.json').exists()
-    return {'schedule': daily.schedule(), 'recent': recent, 'settings': daily.load_settings(),
-            'sources': daily.SOURCES, 'collect_platforms': daily.PLATFORMS, 'platforms': platforms}
+    return {'recent': recent}
 
 
-@router.post('/daily/run', summary='立即运行一次每日推荐（后台任务）')
-def daily_run(body: DailySettings):
+def schedule_view():
     from career import daily
-    require_consent(body.consent, PROFILE_TO_MODEL)
-    save_daily_settings(body)
-    provider = svc.provider_args()
-    task = TASKS.start('daily', '每日自动推荐（立即运行）',
-                       lambda: daily.main(['--allow-profile-transfer', *provider]), exclusive='collect')
-    return task_view(task)
+    view = daily.overview()
+    view['platforms'] = list(dict.fromkeys(daily.PLATFORMS + [p for r in svc.collect_runs() for p in r['platforms']]))
+    return view
 
 
-@router.post('/daily/schedule', summary='开启、更新或关闭每日定时')
-def daily_schedule(body: DailySchedule):
+@router.get('/daily/schedule', summary='定时任务的设定（定时提取 + 可选的匹配推荐）')
+def get_schedule():
+    return schedule_view()
+
+
+@router.post('/daily/schedule', summary='保存定时任务（安装或停用 launchd 定时）')
+def save_schedule(body: ScheduleForm):
     from career import daily
     if not body.enabled:
-        daily.uninstall(quiet=True)
-    else:
+        try:
+            daily.save_settings(body.data(), enabled=False)
+        except ValueError:  # 只是停用：设定不完整时保留原设定
+            daily.disable()
+        return schedule_view()
+    if body.recommend:
         require_consent(body.consent, PROFILE_TO_MODEL)
-        save_daily_settings(body)
-        daily.main(['--install', '--allow-profile-transfer', '--time', body.time or '07:00', *svc.provider_args()])
-    return {'schedule': daily.schedule()}
+    daily.save_settings(body.data(), enabled=True, extra_args=svc.provider_args())
+    return schedule_view()
+
+
+@router.post('/daily/schedule/run', summary='保存定时任务并立即运行一次（后台任务；不看频次）')
+def run_schedule(body: ScheduleForm):
+    from career import daily
+    if body.recommend:
+        require_consent(body.consent, PROFILE_TO_MODEL)
+    provider = svc.provider_args()
+    daily.save_settings(body.data(), enabled=body.enabled, extra_args=provider)
+    argv = [*(['--allow-profile-transfer'] if body.recommend else ['--no-recommend']), *provider]
+    task = TASKS.start('daily', '定时任务（立即运行）', lambda: daily.main(argv), exclusive='collect')
+    return task_view(task)

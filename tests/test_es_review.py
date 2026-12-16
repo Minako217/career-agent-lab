@@ -130,15 +130,69 @@ class DraftTests(Base):
         prompt = er.build_prompt(JOB, '', questions, outline, FACTS)
         self.assertNotIn('写法要求', prompt); self.assertNotIn('current_draft', prompt)
 
-    def test_invalid_model_output_is_rejected(self):
-        items = self.draft_items()
-        with self.assertRaisesRegex(ValueError, '一一对应'):
-            self.run_draft(items[:-1])
-        bad = self.draft_items()
-        bad[0]['fact_ids'] = ['F999']
-        with self.assertRaisesRegex(ValueError, '不存在的个人事实'):
-            self.run_draft(bad)
-        self.assertIsNone(apps.get_application(self.app['id'], self.db)['current_version'])
+    def test_selected_questions_include_short_and_choice(self):
+        snaps = er.latest_snapshots(self.app['id'], self.snaps)
+        choice = next(f['ref'] for f in self.snapshot['fields'] if f['label'].startswith('Q4.'))
+        questions, _ = er.selected_questions(snaps, [self.refs['Q1.'], choice, 'p1-f1'])  # 个人信息栏（姓）勾了也不起草
+        self.assertEqual([q['field_ref'] for q in questions], [self.refs['Q1.'], choice])
+        self.assertEqual(len(er.selected_questions(snaps, None)[0]), 6)  # 命令行：全部作文题
+        with self.assertRaisesRegex(ValueError, '至少勾选'):
+            er.selected_questions(snaps, [])
+
+    def test_hr_view_lessons_and_choice_answers(self):
+        choice = next(f['ref'] for f in self.snapshot['fields'] if f['label'].startswith('Q4.'))
+        items = [dict(item(self.refs['Q1.'], answer='私は大学で機械学習の研究室に所属し、' * 3), hr_focus='主体性を見たい'),
+                 dict(item(choice, answer='機械学習\n バックエンド ', facts=('F002',)), hr_focus='')]
+        lessons = [{'lesson': '志望動機は企業との接点から書く', 'evidence': 'A社 Q2', 'applies_to': '志望動機'}]
+        client = client_with({'adaptation': 'AI 開発を前面に；数字を入れた', 'items': items})
+        version = er.draft(self.app['id'], client, {'model': 'm'}, self.db, self.snaps, out=lambda m: None,
+                           refs=[self.refs['Q1.'], choice], lessons=lessons)
+        prompt = client.responses.create.call_args.kwargs['input']
+        prompt = prompt if isinstance(prompt, str) else json.dumps(prompt, ensure_ascii=False)
+        self.assertIn('新卒采用担当（HR）的视角', prompt)
+        self.assertIn('志望動機は企業との接点から書く', prompt)
+        self.assertIn('バックエンド', prompt)  # 选择题的选项一起发送
+        saved = apps.get_version(self.app['id'], version, self.db)
+        answers = {a['question_id']: a for a in saved['answers']}
+        self.assertEqual(answers[self.refs['Q1.']]['hr_focus'], '主体性を見たい')
+        self.assertEqual((answers[choice]['answer'], answers[choice]['issues']), ('機械学習\nバックエンド', []))  # 按页面写法
+        self.assertIn('针对该企业：AI 開発を前面に，数字を入れた', saved['note'])  # 「；」换成「，」，不打乱备注的分段
+        # 列表写法（「- 機械学習」「・バックエンド」）去掉符号后按选项对照
+        self.assertEqual(er.match_options('- 機械学習\n・バックエンド', {'options': ['機械学習', 'バックエンド']}), ('機械学習\nバックエンド', []))
+        # 不是页面上的选项：标出来，不能批准
+        items[1]['answer'] = 'フロントエンド'
+        er.draft(self.app['id'], client_with({'adaptation': '', 'items': items}), {'model': 'm'}, self.db, self.snaps,
+                 out=lambda m: None, refs=[self.refs['Q1.'], choice])
+        saved = apps.get_version(self.app['id'], path=self.db)
+        self.assertIn(f'{choice}：不是页面上的选项', apps.blocking_problems(saved['answers']))
+        self.assertNotIn('针对该企业', saved['note'] or '')
+
+    def test_one_bad_answer_does_not_fail_the_whole_draft(self):
+        r = self.refs
+        choice = next(f['ref'] for f in self.snapshot['fields'] if f['label'].startswith('Q4.'))
+        items = self.draft_items()[:4]  # 没有输出 Q6 和「AIへ」
+        items[0]['fact_ids'] = ['F999']  # 作文引用了不存在的事实
+        items[1].update(fact_ids=[], missing_facts=[])  # 作文没有依据：保留，但要本人核对
+        items += [item(choice, answer='機械学習', facts=()),  # 选择题没有依据：跳过，需要本人选择
+                  item(r['Q1.'], answer='重复的输出'), item('p9-f9', answer='不存在的字段')]
+        client = client_with({'items': items})
+        er.draft(self.app['id'], client, {'model': 'm'}, self.db, self.snaps, out=lambda m: None,
+                 refs=[r['Q1.'], r['Q2.'], r['Q3.'], r['Q5.'], r['Q6.'], r['AIへ'], choice])
+        saved = apps.get_version(self.app['id'], path=self.db)
+        answers = {a['question_id']: a for a in saved['answers']}
+        self.assertEqual(set(answers), {r['Q1.'], r['Q2.'], r['Q3.'], r['Q5.']})
+        self.assertEqual(answers[r['Q1.']]['fact_ids'], [])
+        self.assertEqual(answers[r['Q1.']]['answer'], '私は大学で機械学習の研究室に所属し、' * 3)  # 重复的那条被忽略
+        self.assertIn("引用了不存在的个人事实 ['F999']（已去掉）", answers[r['Q1.']]['issues'])
+        self.assertIn('没有引用个人事实：请逐句核对是否属实', answers[r['Q2.']]['issues'])
+        questions = {q['question_id']: q for q in saved['questions']}
+        self.assertEqual(questions[choice]['skipped_reason'], er.NO_BASIS)
+        self.assertEqual(questions[r['Q6.']]['skipped_reason'], er.NOT_ANSWERED)
+        self.assertEqual(apps.blocking_problems(saved['answers'])[:1], [f"{r['Q2.']}：低于长度下限"])  # 核对提示不算硬性问题
+        # 全部跳过时仍然报错，不保存空版本
+        with self.assertRaisesRegex(ValueError, '没有需要起草的题目'):
+            self.run_draft([item(r['Q1.'], 'skip', reason='本人填写')])
+        self.assertEqual(apps.get_application(self.app['id'], self.db)['current_version'], 1)
 
 
 class ReviewTests(Base):

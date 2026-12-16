@@ -161,8 +161,14 @@ class ServerTests(unittest.TestCase):
     def test_api_docs_list_every_page(self):
         spec = json.loads(self.request('GET', '/openapi.json')[1])
         tags = {tag for path in spec['paths'].values() for op in path.values() for tag in op.get('tags', [])}
-        self.assertEqual(tags, {'通用', '岗位提取', '岗位匹配', '岗位详情', 'ES', '求职记录', '日程安排', '个人信息', '我的收藏', '历史投递'})
+        self.assertEqual(tags, {'通用', '岗位提取', 'Scout管理', '岗位匹配', '岗位详情', 'ES', '求职记录', '日程安排', '个人信息', '我的收藏', '历史投递', 'ES存档'})
         self.assertEqual(self.request('GET', '/docs')[0], 200)
+        sched_status, sched_body = self.request('GET', '/api/schedule?from=2026-12-01&to=2026-12-31')
+        self.assertEqual(sched_status, 200)
+        self.assertIn('events', json.loads(sched_body))
+        daily_status, daily_body = self.request('GET', '/api/daily/schedule')
+        self.assertEqual(daily_status, 200)
+        self.assertIn('settings', json.loads(daily_body))
 
     def test_blank_form_fields_count_as_unset(self):
         argv = []
@@ -250,11 +256,56 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(apps.get_application(self.id, self.db)['status'], 'approved')
 
     def test_detail_view(self):
-        with patch.object(svc, 'SNAPSHOT_ROOT', Path(self.tmp.name) / 'snaps'):
+        from career.es import es_screenshot
+        snaps = Path(self.tmp.name) / 'snaps'
+        questions = [{'text': '志望コース', 'kind': 'choice', 'options': ['SE', 'PG'], 'required': True, 'help': '一つ選択'},
+                     {'text': '自己PR', 'kind': 'essay', 'max_length': 400}]
+        es_screenshot.save(self.id, questions, 1, root=snaps, source='mail')
+        with patch.object(svc, 'SNAPSHOT_ROOT', snaps):
             detail = svc.application_detail(self.id)
         self.assertEqual(detail['review']['version'], 1)
-        self.assertEqual(detail['steps'][4]['key'], 'draft')
-        self.assertTrue(detail['steps'][4]['done'])
+        steps = {s['key']: s for s in detail['steps']}
+        self.assertTrue(steps['questions']['done'] and steps['draft']['done'])
+        self.assertFalse(steps['review']['done'])
+        # 题目预览：题型、选项、提示、来源，可以勾选「根据我的信息自动填写」
+        first = detail['questions'][0]
+        self.assertEqual((first['kind_label'], first['options'], first['hint'], first['source_label'], first['selectable'], first['fillable']),
+                         ('选择', ['SE', 'PG'], '一つ選択', '邮件', True, False))
+        self.assertEqual(detail['questions'][1]['max_length'], 400)
+        self.assertEqual(detail['lessons']['sources'], [])
+
+    def test_preview_marks_personal_fields_in_old_browser_snapshots(self):
+        snaps = Path(self.tmp.name) / 'snaps'
+        base = {'tag': 'input', 'type': 'radio', 'name': '', 'id': '', 'autocomplete': '', 'label': '', 'placeholder': '', 'help': '',
+                'context': '', 'options': [], 'required': True, 'visible': True, 'min_length': None, 'max_length': None, 'unit': 'unknown',
+                'locator': {'css': '#x', 'unique': True}, 'frame_url': 'https://es.example/', 'frame_index': 0}
+        fields = [dict(base, ref='p1-f1', kind='choice', name='rbt_sex', context='性別* 男性 女性', options=['男性', '女性']),
+                  dict(base, ref='p1-f2', kind='short', type='text', name='LoginForm$tbx_id', label='ログイン'),
+                  dict(base, ref='p1-f3', kind='choice', name='q1', context='希望コース* SE PG', options=['SE', 'PG']),
+                  # 一道题的两个输入栏：带上所属题目和这一栏的标签（网页上合并显示），所在行文字不当作提示
+                  dict(base, ref='p1-f4', kind='choice', type='select', tag='select', name='job1', label='希望職種（第1希望）',
+                       question='希望職種', part='第1希望', context='第1希望', options=['SE', 'PG'])]
+        folder = snaps / f'app{self.id}'
+        folder.mkdir(parents=True)
+        (folder / '20261101_100000_p1.json').write_text(json.dumps({'page_index': 1, 'url': 'https://es.example/', 'fields': fields,
+                                                                    'content_hash': 'h'}, ensure_ascii=False), encoding='utf-8')
+        with patch.object(svc, 'SNAPSHOT_ROOT', snaps):
+            preview = svc.application_detail(self.id)['questions']
+        self.assertEqual([(q['ref'], q['kind'], q['text'], q['selectable']) for q in preview],
+                         [('p1-f1', 'personal', '性別', False), ('p1-f2', 'personal', 'ログイン', False), ('p1-f3', 'choice', '希望コース', True),
+                          ('p1-f4', 'choice', '希望職種（第1希望）', True)])
+        self.assertEqual((preview[3]['question'], preview[3]['part'], preview[3]['hint']), ('希望職種', '第1希望', ''))
+        self.assertEqual((preview[0]['question'], preview[0]['part']), ('', ''))
+
+    def test_choice_edits_must_be_page_options(self):
+        version = apps.get_version(self.id, path=self.db)
+        questions = version['questions'] + [{'question_id': 'p1-f3', 'text': '志望コース', 'kind': 'choice', 'options': ['SE', 'PG'],
+                                             'locator': {'css': '#c'}}]
+        apps.add_version(self.id, 'llm', questions, version['answers'], path=self.db)
+        saved = apps.get_version(self.id, svc.save_edits(self.id, 2, {'p1-f3': ' PG '}), self.db)
+        self.assertEqual([(a['answer'], a['issues']) for a in saved['answers'] if a['question_id'] == 'p1-f3'], [('PG', [])])
+        with self.assertRaisesRegex(ValueError, '不是页面上的选项'):
+            svc.approve(self.id, saved['version'], {'p1-f3': 'QA'})
 
 
 
@@ -353,3 +404,57 @@ class MailSettingsTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ArchiveFileTests(unittest.TestCase):
+    def test_upload_download_delete(self):
+        from fastapi.testclient import TestClient
+        from urllib.parse import quote
+        from career.es import archive
+        with tempfile.TemporaryDirectory() as tmp, patch.object(svc, 'DEFAULT_DB', Path(tmp) / 'm.sqlite3'):
+            a = archive.add({'company': 'A社'}, [{'heading': '志望動機', 'text': '御社'}], 'x', svc.DEFAULT_DB)
+            client = TestClient(server.app, base_url='http://127.0.0.1:8765')
+            res = client.post(f"/api/es-archive/{a['id']}/files", content=b'%PDF-1',
+                              headers={'X-Career': '1', 'X-Filename': quote('履歴書.pdf'), 'X-Kind': quote('简历')})
+            self.assertEqual(res.status_code, 200)
+            file_id = res.json()['file']['id']
+            self.assertEqual([f['name'] for f in client.get(f"/api/es-archive/{a['id']}").json()['files']], ['履歴書.pdf'])
+            res = client.get(f"/api/es-archive/{a['id']}/files/{file_id}")
+            self.assertEqual((res.content, res.headers['content-type']), (b'%PDF-1', 'application/pdf'))
+            self.assertIn("filename*=UTF-8''" + quote('履歴書.pdf'), res.headers['content-disposition'])
+            self.assertEqual(client.post(f"/api/es-archive/{a['id']}/files/{file_id}/delete", headers={'X-Career': '1'}).status_code, 200)
+            self.assertEqual(client.get(f"/api/es-archive/{a['id']}/files/{file_id}").status_code, 400)
+
+
+class ProfileExportTests(unittest.TestCase):
+    PROFILE = {'version': 1, 'updated_at': '2026-11-20',
+               'facts': [{'id': 'f1', 'text': '情報学専攻の修士課程に在籍', 'confirmed': True, 'source': '简历'},
+                         {'id': 'f2', 'text': 'JLPT N1', 'confirmed': False, 'source': '简历', 'valid_until': '2030-01-01'}],
+               'preferences': {'primary_roles': ['SE'], 'full_time_experience': False, 'internship_availability': {'夏': '可'},
+                               'pending_verification': ['毕业年月'], 'missing_fields': [], 'source': 'x'},
+               'sources': [{'source_name': 'cv.pdf', 'created_at': '2026-11-01', 'source_text': '履歴書の本文', 'source_hash': 'h'}],
+               'open_questions': []}
+
+    def test_json_and_markdown(self):
+        data = svc.profile_export(profile=self.PROFILE)
+        self.assertEqual((data['format'], len(data['facts']), data['preferences']['primary_roles']), ('career-agent-profile', 2, ['SE']))
+        self.assertNotIn('source', data['preferences'])  # 只导出偏好项本身
+        self.assertNotIn('sources', data)
+        self.assertEqual(svc.profile_export(True, self.PROFILE)['sources'][0]['text'], '履歴書の本文')
+        md = svc.profile_export_markdown(svc.profile_export(True, self.PROFILE))
+        for part in ('- 情報学専攻の修士課程に在籍\n', 'JLPT N1（未确认，有效至 2030-01-01）', '**目标职种**：SE',
+                     '**是否有正式全职工作经历**：否', '夏：可', '## 待核实\n\n- 毕业年月', '原始资料：cv.pdf', '履歴書の本文'):
+            self.assertIn(part, md)
+
+    def test_download_route(self):
+        from fastapi.testclient import TestClient
+        client = TestClient(server.app, base_url='http://127.0.0.1:8765', raise_server_exceptions=False)
+        with patch.object(svc.pm, 'initialize', return_value=self.PROFILE):
+            res = client.get('/api/profile/export?fmt=json')
+            self.assertEqual(res.status_code, 200)
+            self.assertIn('attachment; filename="profile_', res.headers['content-disposition'])
+            self.assertEqual(res.json()['facts'][0]['id'], 'f1')
+            res = client.get('/api/profile/export?fmt=md&sources=true')
+            self.assertTrue(res.headers['content-type'].startswith('text/markdown'))
+            self.assertIn('履歴書の本文', res.text)
+            self.assertEqual(client.get('/api/profile/export?fmt=xml').status_code, 400)

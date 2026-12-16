@@ -3,7 +3,7 @@
 from typing import Any
 from urllib.parse import unquote
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Response
 from starlette.concurrency import run_in_threadpool
 
 from career.web import services as svc
@@ -25,6 +25,23 @@ class ConfirmBody(Form):
 @router.get('', summary='档案、缺口检查与偏好项说明')
 def profile():
     return svc.profile_view()
+
+
+@router.get('/export', summary='导出自己的个人信息（JSON 或 Markdown 文件）',
+            description='fmt=json（给其他软件读取）或 md（方便阅读、粘贴）；sources=true 时附上导入时的原始简历文字。只含已确认的档案。')
+def export_profile(fmt: str = 'json', sources: bool = False):
+    import json
+    from datetime import datetime
+    if fmt not in ('json', 'md'):
+        raise ValueError('导出格式须为 json 或 md')
+    data = svc.profile_export(include_sources=sources)
+    stamp = datetime.now().strftime('%Y%m%d')
+    if fmt == 'json':
+        body, kind = json.dumps(data, ensure_ascii=False, indent=2) + '\n', 'application/json; charset=utf-8'
+    else:
+        body, kind = svc.profile_export_markdown(data), 'text/markdown; charset=utf-8'
+    return Response(body.encode('utf-8'), media_type=kind, headers={
+        'Content-Disposition': f'attachment; filename="profile_{stamp}.{fmt}"', 'Cache-Control': 'no-store'})
 
 
 @router.put('', summary='手动编辑事实与偏好（hash 须与当前档案一致）')

@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><title>输入框前面是字数计数器</title></head>
+<body>
+<form>
+  <h2>ご経験・スキル</h2>
+  <!-- 题目、字数计数器、输入框依次排列：计数器离输入框最近，但不是题目 -->
+  <div class="item">
+    <div class="q">プログラミングについて、使用経験言語・使用歴をすべてご回答ください （例）Golang（研究で使用、1年半程度）<span>*</span></div>
+    <div class="counter">現在の文字数：<span>0</span>/1000字</div>
+    <textarea name="lang"></textarea>
+  </div>
+  <!-- 题目和计数器写在同一个元素里 -->
+  <div class="item">
+    <div class="q">その他のアピールポイントがあればご記入ください 現在の文字数： 0 /10000字</div>
+    <textarea name="appeal"></textarea>
+  </div>
+</form>
+</body></html>
