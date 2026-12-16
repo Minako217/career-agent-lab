@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from career.jobs import history, schedule, submissions
+from career.jobs import history, schedule, submissions, urgent
 from career.jobs.job_database import initialize
 from career.web import services as svc
 
@@ -31,6 +31,8 @@ class HistoryTests(unittest.TestCase):
         sub = submissions.record('es_done', url=URL, path=self.db)
         other = submissions.record('no_es', company='B社', path=self.db)
         schedule.add({'event_date': '2026-12-01', 'kind': '面试', 'company': 'A社', 'job_url': URL}, self.db)
+        urgent.add({'submission_id': sub['id'], 'kind': '面试', 'due_date': '2026-12-01'}, self.db)
+        kept = urgent.add({'submission_id': other['id'], 'kind': 'ES', 'due_date': '2026-12-02'}, self.db)
         version = {'version': 1, 'questions': [{'question_id': 'q1', 'text': '志望動機'}], 'answers': [{'question_id': 'q1', 'answer': '御社の…'}]}
         with patch.object(svc.apps, 'find_application', return_value={'id': 3}), \
                 patch.object(svc.apps, 'latest_run_dir', return_value=None), \
@@ -38,6 +40,7 @@ class HistoryTests(unittest.TestCase):
                 patch.object(svc.apps, 'get_version', return_value=version):
             hid = svc.reject_submission(sub['id'])['history_id']
         self.assertEqual([s['id'] for s in submissions.list_submissions(self.db)], [other['id']])  # 只删这一条
+        self.assertEqual([t['id'] for t in urgent.list_tasks(self.db)], [kept['id']])  # 该岗位未完成的紧急事项一起删除
         [item] = history.list_history(self.db)
         self.assertEqual((item['id'], item['company'], item['title'], item['outcome']), (hid, 'A社', 'SE職', '已收到拒信'))
         snap = history.get(hid, self.db)['snapshot']

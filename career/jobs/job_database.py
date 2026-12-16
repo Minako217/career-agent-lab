@@ -237,10 +237,44 @@ def select_runs(master_path=DEFAULT_DB, run_ids=None, since=None, platforms=None
     return chosen
 
 
-def delete_runs(run_ids, master_path=DEFAULT_DB, collection_root=ROOT/'outputs/job-collection'):
+TRASH_DAYS = 30  # 删除的提取记录在回收区保留的天数
+
+
+def trash_root(collection_root):
+    return Path(collection_root).resolve().parent/'job-collection-trash'
+
+
+def _new_trash(collection_root):
+    """新建一个回收区条目（目录名即编号），顺带清掉超过 TRASH_DAYS 天的旧条目。"""
+    root = trash_root(collection_root)
+    root.mkdir(parents=True,exist_ok=True)
+    limit = datetime.now(ZoneInfo('Asia/Tokyo')).timestamp()-TRASH_DAYS*86400
+    for entry in root.iterdir():
+        if entry.is_dir() and entry.stat().st_mtime<limit: shutil.rmtree(entry)
+    stamp = datetime.now(ZoneInfo('Asia/Tokyo')).strftime('%Y%m%d_%H%M%S_%f')
+    entry = root/stamp
+    entry.mkdir()
+    return entry
+
+
+def _trash_meta(entry):
+    try: return json.loads((entry/'meta.json').read_text(encoding='utf-8'))
+    except (OSError,ValueError): return {'deleted_at':None,'runs':[],'folders':[]}
+
+
+def _to_trash(entry, folder, meta):
+    """把批次目录移入回收区，记下原来的位置。"""
+    folder = Path(folder)
+    target = entry/'folders'/folder.name
+    target.parent.mkdir(exist_ok=True)
+    shutil.move(str(folder),str(target))
+    meta['folders'].append({'name':folder.name,'path':str(folder)})
+
+
+def delete_runs(run_ids, master_path=DEFAULT_DB, collection_root=ROOT/'outputs/job-collection', trash=None):
     """删除采集批次，并把批次中的岗位（含其他批次里的同一岗位快照）一并从总库删除。
     已建 ES 申请的岗位保留，ES 起草仍要用到 JD；其内容若来自被删批次，改用剩余批次中的快照。
-    collection_root 下不再被引用的批次目录一并删除。"""
+    collection_root 下不再被引用的批次目录移入回收区（保留 TRASH_DAYS 天），可用 restore_trash 恢复。"""
     path = Path(master_path).resolve()
     if not path.exists(): raise ValueError('总库不存在')
     if not run_ids: raise ValueError('请选择要删除的采集批次')
@@ -249,7 +283,7 @@ def delete_runs(run_ids, master_path=DEFAULT_DB, collection_root=ROOT/'outputs/j
         db.row_factory = sqlite3.Row
         with db:
             db.execute('BEGIN IMMEDIATE')
-            runs = [dict(r) for r in db.execute('SELECT id,source_path FROM collection_runs WHERE id IN (%s)'%','.join('?'*len(run_ids)),list(run_ids))]
+            runs = [dict(r) for r in db.execute('SELECT id,source_path,synced_at,record_count FROM collection_runs WHERE id IN (%s)'%','.join('?'*len(run_ids)),list(run_ids))]
             missing = set(run_ids)-{r['id'] for r in runs}
             if missing: raise LookupError('没有采集批次：'+'、'.join(map(str,sorted(missing))))
             ids = [r['id'] for r in runs]; marks = ','.join('?'*len(ids))
@@ -270,28 +304,96 @@ def delete_runs(run_ids, master_path=DEFAULT_DB, collection_root=ROOT/'outputs/j
                 stats['jobs_deleted'] += 1
             still_used = {r[0] for r in db.execute('SELECT source_path FROM collection_runs')}
             stats['runs'] = len(ids)
+    entry = trash or _new_trash(collection_root)
+    meta = _trash_meta(entry)
+    meta['deleted_at'] = now()
+    meta['runs'] += [dict(r,platforms=run_platforms(r['source_path'],run_list_url(r['source_path']))) for r in runs]
     root = Path(collection_root).resolve()
     for source in sources-still_used:
         folder = Path(source).parent.resolve()
         if folder.parent==root and folder.is_dir():
-            shutil.rmtree(folder); stats['folders_deleted'] += 1
+            _to_trash(entry,folder,meta); stats['folders_deleted'] += 1
+    (entry/'meta.json').write_text(json.dumps(meta,ensure_ascii=False,indent=1),encoding='utf-8')
+    stats['trash_id'] = entry.name
     return stats
 
 
 def delete_all_runs(master_path=DEFAULT_DB, collection_root=ROOT/'outputs/job-collection'):
-    """删除全部采集批次；collection_root 下未入总库的目录（如失败的批次）也一并删除。"""
+    """删除全部采集批次；collection_root 下未入总库的目录（如失败的批次）也一并移入回收区。"""
     path = Path(master_path).resolve()
     ids = []
     if path.exists():
         with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)) as db:
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='collection_runs'").fetchone():
                 ids = [r[0] for r in db.execute('SELECT id FROM collection_runs')]
-    stats = delete_runs(ids,path,collection_root) if ids else dict(runs=0,jobs_deleted=0,jobs_rebuilt=0,jobs_kept=0,folders_deleted=0)
+    entry = _new_trash(collection_root)
+    stats = delete_runs(ids,path,collection_root,entry) if ids else dict(runs=0,jobs_deleted=0,jobs_rebuilt=0,jobs_kept=0,folders_deleted=0)
+    meta = _trash_meta(entry)
+    meta['deleted_at'] = meta.get('deleted_at') or now()
     root = Path(collection_root)
-    for folder in (root.iterdir() if root.is_dir() else []):
+    for folder in (sorted(root.iterdir()) if root.is_dir() else []):
         if folder.is_dir():
-            shutil.rmtree(folder); stats['folders_deleted'] += 1
+            _to_trash(entry,folder.resolve(),meta); stats['folders_deleted'] += 1
+    if not meta['runs'] and not meta['folders']:
+        shutil.rmtree(entry)
+        return stats
+    (entry/'meta.json').write_text(json.dumps(meta,ensure_ascii=False,indent=1),encoding='utf-8')
+    stats['trash_id'] = entry.name
     return stats
+
+
+def list_trash(collection_root=ROOT/'outputs/job-collection'):
+    """回收区：最近删除的提取记录（新的在前）。"""
+    root = trash_root(collection_root)
+    items = []
+    for entry in sorted(root.iterdir() if root.is_dir() else [],reverse=True):
+        if not entry.is_dir(): continue
+        meta = _trash_meta(entry)
+        runs = sorted(meta['runs'],key=lambda r:r.get('synced_at') or '')
+        items.append({'id':entry.name,'deleted_at':meta.get('deleted_at'),'runs':runs,
+                      'record_count':sum(r.get('record_count') or 0 for r in runs),
+                      'failed_folders':len(meta['folders'])-len({Path(r['source_path']).parent.name for r in runs}&{f['name'] for f in meta['folders']}),
+                      'platforms':sorted({p for r in runs for p in r.get('platforms') or []}),
+                      'expires_at':datetime.fromtimestamp(entry.stat().st_mtime+TRASH_DAYS*86400,ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds')})
+    return items
+
+
+def _trash_entry(trash_id, collection_root):
+    if not re.fullmatch(r'\d{8}_\d{6}_\d{6}',trash_id or ''): raise ValueError('回收区编号格式不对')
+    entry = trash_root(collection_root)/trash_id
+    if not entry.is_dir(): raise LookupError('回收区里没有这条记录（可能已超过保留期限或已恢复）')
+    return entry
+
+
+def restore_trash(trash_id, master_path=DEFAULT_DB, collection_root=ROOT/'outputs/job-collection'):
+    """把回收区条目的批次目录放回原处，再按原来的顺序重新导入总库（保留原提取时间）。
+    岗位内容按批次快照重建；删除前在网页上手动修改过的岗位字段不会恢复。"""
+    entry = _trash_entry(trash_id,collection_root)
+    meta = _trash_meta(entry)
+    clash = [f['path'] for f in meta['folders'] if Path(f['path']).exists()]
+    if clash: raise ValueError('原位置已有同名目录，无法恢复：'+'、'.join(Path(c).name for c in clash))
+    for f in meta['folders']:
+        Path(f['path']).parent.mkdir(parents=True,exist_ok=True)
+        shutil.move(str(entry/'folders'/f['name']),f['path'])
+    stats = dict(runs=0,added=0,updated=0,missing=0,folders=len(meta['folders']))
+    for run in sorted(meta['runs'],key=lambda r:r.get('synced_at') or ''):
+        source = Path(run['source_path'])
+        if not source.exists():
+            stats['missing'] += 1
+            continue
+        result = sync_database(source,master_path)
+        if result['skipped']: continue
+        with closing(sqlite3.connect(Path(master_path).resolve(),timeout=30)) as db, db:
+            db.execute('UPDATE collection_runs SET synced_at=? WHERE id=(SELECT max(id) FROM collection_runs WHERE source_path=?)',
+                       (run['synced_at'],str(source.resolve())))
+        stats['runs'] += 1; stats['added'] += result['added']; stats['updated'] += result['updated']
+    shutil.rmtree(entry)
+    return stats
+
+
+def purge_trash(trash_id, collection_root=ROOT/'outputs/job-collection'):
+    """彻底删除回收区里的一条记录（无法恢复）。"""
+    shutil.rmtree(_trash_entry(trash_id,collection_root))
 
 
 def update_job(job_id, patch, master_path=DEFAULT_DB):

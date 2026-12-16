@@ -16,7 +16,7 @@ class CollectForm(Form):
 
 def no_running_collect():
     if (busy := TASKS.running('collect')):
-        raise ValueError(f'「{busy.title}」正在运行，结束后再删除提取记录')
+        raise ValueError(f'「{busy.title}」正在运行，结束后再删除或恢复提取记录')
 
 
 @router.post('/collect', summary='开始采集招聘列表页（后台任务）')
@@ -39,10 +39,11 @@ class ImportForm(Form):
 @router.get('/collect/presets', summary='各平台的默认列表页与粘贴导入可选的平台')
 def collect_presets():
     from career.jobs import collect_jobs, run_jobs
-    from career.jobs.sources import career_tasu, mynavi
+    from career.jobs.sources import career_tasu, mynavi, paiza
     return {'lists': [{'label': '外資就活（エンジニア）', 'url': collect_jobs.DEFAULT_URL}]
                      + [{'label': f'マイナビ2028 IT系コース（{area}）', 'url': u} for area, u in zip(('東京', '神奈川', '埼玉', '千葉'), mynavi.DEFAULT_LISTS)]
-                     + [{'label': f"キャリタス就活（{u.rsplit('=', 1)[1]}）", 'url': u} for u in career_tasu.DEFAULT_LISTS],
+                     + [{'label': f"キャリタス就活（{u.rsplit('=', 1)[1]}）", 'url': u} for u in career_tasu.DEFAULT_LISTS]
+                     + [{'label': 'paiza新卒（28卒・関東・SE/Web/AI）', 'url': u} for u in paiza.DEFAULT_LISTS],
             'manual_platforms': run_jobs.MANUAL_PLATFORMS}
 
 
@@ -123,49 +124,12 @@ def import_screenshot(body: JobScreenshotBody):
     return task_view(TASKS.start('job-screenshot', '使用截图提取岗位', lambda: svc.job_screenshot_read(images)))
 
 
-class ScheduleForm(Form):
-    enabled: bool = True
-    times: list[str] = []
-    every_days: int = 1
-    urls: list[str] = []
-    limit: OptionalInt = None
-    delay: OptionalFloat = None
-
-
-@router.get('/collect/schedule', summary='定时提取的设定')
-def collect_schedule():
-    from career.jobs import scheduled_collect
-    return scheduled_collect.overview()
-
-
-@router.post('/collect/schedule', summary='保存定时提取（安装或停用 launchd 定时）')
-def save_collect_schedule(form: ScheduleForm):
-    from career.jobs import scheduled_collect as sc
-    if not form.enabled and not form.urls:  # 只是停用：保留原设定
-        old = sc.load()
-        if old:
-            sc.write(dict(old, enabled=False))
-        sc.uninstall()
-        return sc.overview()
-    settings = sc.clean(form.times, form.every_days, form.urls, form.limit, form.delay)
-    sc.save(settings, form.enabled)
-    return sc.overview()
-
-
-@router.post('/collect/schedule/run', summary='按定时提取的设定立即运行一次（后台任务）')
-def run_collect_schedule():
-    from career.jobs import scheduled_collect as sc
-    if not sc.load():
-        raise ValueError('请先保存定时提取的设定')
-    return task_view(TASKS.start('collect', '定时提取：立即运行', lambda: sc.run(force=True), exclusive='collect'))
-
-
 @router.get('/runs', summary='提取记录')
 def runs():
     return {'runs': svc.collect_runs()}
 
 
-@router.post('/runs/delete-all', summary='删除全部提取记录及其岗位')
+@router.post('/runs/delete-all', summary='删除全部提取记录及其岗位（批次文件移入回收区）')
 def delete_all_runs():
     from career.jobs import job_database
     no_running_collect()
@@ -188,6 +152,26 @@ def delete_run(run_id: int):
     from career.jobs import job_database
     no_running_collect()
     return {'stats': job_database.delete_runs([run_id], svc.DEFAULT_DB)}
+
+
+@router.get('/runs/trash', summary='最近删除的提取记录（回收区，保留 30 天）')
+def runs_trash():
+    from career.jobs import job_database
+    return {'items': job_database.list_trash(), 'days': job_database.TRASH_DAYS}
+
+
+@router.post('/runs/trash/{trash_id}/restore', summary='恢复回收区里的提取记录（放回批次文件并重新导入总库）')
+def restore_runs(trash_id: str):
+    from career.jobs import job_database
+    no_running_collect()
+    return {'stats': job_database.restore_trash(trash_id, svc.DEFAULT_DB)}
+
+
+@router.post('/runs/trash/{trash_id}/delete', summary='彻底删除回收区里的一条记录（无法恢复）')
+def purge_runs(trash_id: str):
+    from career.jobs import job_database
+    job_database.purge_trash(trash_id)
+    return {'ok': True}
 
 
 @router.post('/jobs/search', summary='按条件浏览岗位')

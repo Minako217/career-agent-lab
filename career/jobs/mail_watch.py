@@ -5,6 +5,8 @@
     python -m career mail-watch --install --time 09:00,18:00 每天在这些时刻自动检查（launchd）
     python -m career mail-watch --status                     查看设置与上次检查
 
+同时（可在设置中关闭）从レバテックルーキー、OfferBox 的 Scout 通知邮件找出新 Scout，加到「Scout管理」页（career/scout/mail.py）。
+
 可以检查多个 Gmail 邮箱，也可以每天检查多次；设定保存在仓库外的私有目录（mail_watch_settings.json）。
 没有设定邮箱时，使用「个人信息」页的默认邮箱。
 
@@ -12,6 +14,7 @@
     security add-generic-password -s career-agent-gmail -a 你的Gmail地址 -w
 （-w 后不写密码，会提示输入，密码不会留在终端历史里。）程序只从钥匙串读取，不保存、不打印密码。
 判断按规则进行，不调用模型；只记录命中邮件的件名、发件人和时间，不保存正文。
+企业名须出现在发件人或件名中才算该企业的邮件（「フリー」这类常见词在别家企业邮件的正文里也会出现）。
 """
 
 import argparse
@@ -28,6 +31,8 @@ import re
 import sqlite3
 import subprocess
 import sys
+import time
+import unicodedata
 from zoneinfo import ZoneInfo
 
 from career.core.db_migrations import migrate
@@ -73,14 +78,14 @@ def mail_address(path=None):
 
 
 def load_settings(path=None):
-    """{addresses, times}：要检查的邮箱和每天的检查时刻。没有保存过时用默认邮箱和 09:00。"""
+    """{addresses, times, scouts}：要检查的邮箱、每天的检查时刻、是否同时找出新 Scout。没有保存过时用默认邮箱、09:00、找 Scout。"""
     try:
         saved = json.loads(Path(path or WATCH_SETTINGS).read_text(encoding='utf-8'))
     except (OSError, ValueError):
         saved = {}
     default = mail_address()
     return {'addresses': saved.get('addresses') or ([default] if default else []),
-            'times': saved.get('times') or list(DEFAULT_TIMES)}
+            'times': saved.get('times') or list(DEFAULT_TIMES), 'scouts': saved.get('scouts', True) is not False}
 
 
 def clean_times(times):
@@ -118,8 +123,8 @@ def clean_addresses(addresses):
     return out
 
 
-def save_settings(addresses, times, path=None):
-    data = {'addresses': clean_addresses(addresses), 'times': clean_times(times)}
+def save_settings(addresses, times, path=None, scouts=True):
+    data = {'addresses': clean_addresses(addresses), 'times': clean_times(times), 'scouts': bool(scouts)}
     path = Path(path or WATCH_SETTINGS)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
@@ -252,6 +257,13 @@ def gmail_query(record):
     return f'after:{since:%Y/%m/%d} ({terms}) -from:me'
 
 
+def from_company(mail, company):
+    """发件人（显示名或地址）或件名中有该企业名。正文里出现不算：「フリー」等企业名是常见词，别家企业的邮件里也会写。"""
+    plain = lambda t: unicodedata.normalize('NFKC', re.sub(r'\s+', '', t or '')).casefold()
+    where = plain(f"{mail.get('sender')}\n{mail.get('subject')}")
+    return any(plain(t) in where for t in company_terms(company))
+
+
 def classify(subject, body):
     """件名或正文开头命中的通知种类（按 KINDS 顺序）。"""
     text = f'{subject or ""}\n{(body or "")[:BODY_CHARS]}'
@@ -294,6 +306,8 @@ def check(records, search, known=(), mailbox=None):
                 continue
             if mail['received_at'] and datetime.fromisoformat(mail['received_at']) < since:
                 continue  # 勾选之前的邮件（Gmail 的 after: 只精确到日）
+            if not from_company(mail, record['company']):
+                continue
             kinds = classify(mail['subject'], mail['body'])
             if not kinds:
                 continue
@@ -306,16 +320,40 @@ def check(records, search, known=(), mailbox=None):
 
 # ---------- Gmail IMAP（只读） ----------
 
+BUSY_RETRY_SECONDS = 30  # Gmail 回答「同时连接太多」时，等一会儿再试一次
+
+
+def login_error(detail):
+    """把 Gmail 的登录失败原因说清楚：连接数满了和密码错误是两回事。"""
+    if 'simultaneous connections' in detail.lower():
+        return ValueError(f'Gmail 暂时拒绝登录：这个账号同时打开的 IMAP 连接太多（服务器：{detail}）。'
+                          'Gmail 每个账号最多约 15 个同时连接，手机或电脑上的邮件 App、其他同步工具都会占用；'
+                          '这不是密码问题，通常过几分钟就会恢复，之后再检查即可')
+    return ValueError(f'Gmail 登录失败（服务器：{detail}）：请确认钥匙串里的是有效的「应用专用密码」，'
+                      '且 Gmail 设置里已启用 IMAP')
+
+
 class Gmail:
-    def __init__(self, address, secret, host='imap.gmail.com'):
-        self.imap = imaplib.IMAP4_SSL(host, timeout=60)
-        try:
-            self.imap.login(address, secret)
-        except imaplib.IMAP4.error as error:
-            detail = error.args[0].decode('utf-8', 'replace') if error.args and isinstance(error.args[0], bytes) else str(error)
-            raise ValueError(f'Gmail 登录失败（服务器：{detail}）：请确认钥匙串里的是有效的「应用专用密码」，'
-                             '且 Gmail 设置里已启用 IMAP') from error
+    def __init__(self, address, secret, host='imap.gmail.com', connect=imaplib.IMAP4_SSL, wait=time.sleep):
+        for attempt in (1, 2):
+            self.imap = connect(host, timeout=60)
+            try:
+                self.imap.login(address, secret)
+                break
+            except imaplib.IMAP4.error as error:
+                self._drop()  # 登录失败的连接也要关掉，不占用 Gmail 的连接数
+                detail = error.args[0].decode('utf-8', 'replace') if error.args and isinstance(error.args[0], bytes) else str(error)
+                if attempt == 1 and 'simultaneous connections' in detail.lower():
+                    wait(BUSY_RETRY_SECONDS)
+                    continue
+                raise login_error(detail) from error
         self.imap.select(self._all_mail(), readonly=True)  # 只读：不会改变已读状态
+
+    def _drop(self):
+        try:
+            self.imap.shutdown()
+        except (imaplib.IMAP4.error, OSError, AttributeError):
+            pass
 
     def _all_mail(self):
         """「所有邮件」文件夹（界面语言不同名称不同，按 \\All 标记找）；找不到时用收件箱。"""
@@ -368,24 +406,29 @@ def load_status(path=None):
         return None
 
 
-def run(path=DEFAULT_DB, address=None, open_mailbox=None, out=print, addresses=None):
-    """在每个设定的邮箱里检查全部等待结果的记录；返回 {checked, new, error, mailboxes}，并写入状态文件。
-    某个邮箱登录失败时继续检查其他邮箱；全部失败时报错。"""
+def run(path=DEFAULT_DB, address=None, open_mailbox=None, out=print, addresses=None, scouts=None):
+    """在每个设定的邮箱里检查全部等待结果的记录，并（scouts 为真时）找出新 Scout；返回 {checked, new, error, mailboxes,
+    notices, scouts}，并写入状态文件。某个邮箱登录失败时继续检查其他邮箱；全部失败时报错。"""
+    from career.scout import mail as scout_mail
     records = waiting_records(path)
-    status = {'ran_at': now().isoformat(timespec='seconds'), 'checked': len(records), 'new': 0, 'error': None, 'mailboxes': []}
+    scouts = load_settings()['scouts'] if scouts is None else scouts
+    status = {'ran_at': now().isoformat(timespec='seconds'), 'checked': len(records), 'new': 0, 'error': None, 'mailboxes': [],
+              'scouts_checked': bool(scouts), 'scouts_new': 0}
     try:
-        if not records:
+        if not records and not scouts:
             out('没有勾选「等待邮件通知结果」的求职记录，本次不登录邮箱。')
-            return dict(status, notices=[])
+            return dict(status, notices=[], scouts=[])
         addresses = addresses or ([address] if address else load_settings()['addresses'])
         if not addresses:
             raise ValueError('还没有设定要检查的邮箱：请在「求职记录」页的邮件检查中添加 Gmail 地址')
-        known, found, failures = known_ids(path), [], []
+        known, found, failures, scout_notices = known_ids(path), [], [], []
         for addr in addresses:
             try:
                 mailbox = open_mailbox(addr) if open_mailbox else Gmail(addr, password(addr))
                 try:
                     hits = check(records, mailbox.search, known, addr)
+                    if scouts:
+                        scout_notices += scout_mail.scan(mailbox.search)
                 finally:
                     mailbox.close()
             except Exception as error:
@@ -402,9 +445,13 @@ def run(path=DEFAULT_DB, address=None, open_mailbox=None, out=print, addresses=N
             status['error'] = ('部分邮箱检查失败：' + '；'.join(failures))[:300]
         added = store(found, path)
         status['new'] = len(added)
+        new_scouts = scout_mail.apply(scout_notices, path)['added'] if scouts else []
+        status['scouts_new'] = len(new_scouts)
         out(f'检查了 {len(addresses)} 个邮箱、{len(records)} 家企业，新通知 {len(added)} 条'
-            + ''.join('\n- ' + notice_text(n) for n in added))
-        return dict(status, notices=added)
+            + ''.join('\n- ' + notice_text(n) for n in added)
+            + (f'\n新 Scout {len(new_scouts)} 封（已加到「Scout管理」页，待补全正文）' if new_scouts else '')
+            + ''.join('\n- ' + scout_mail.summary(s) for s in new_scouts))
+        return dict(status, notices=added, scouts=new_scouts)
     except Exception as error:
         status['error'] = str(error)[:300]
         raise
@@ -463,7 +510,8 @@ def overview(path=DEFAULT_DB):
     """网页用：设置是否齐全、定时、上次检查、等待中的企业数。"""
     settings = load_settings()
     return {'mailboxes': [{'address': a, 'password_set': has_password(a)} for a in settings['addresses']],
-            'times': settings['times'], 'default_address': mail_address(), 'keychain_service': KEYCHAIN_SERVICE,
+            'times': settings['times'], 'scouts': settings['scouts'], 'default_address': mail_address(),
+            'keychain_service': KEYCHAIN_SERVICE,
             'schedule': schedule(), 'last': load_status(), 'waiting': len(waiting_records(path)),
             'max_addresses': MAX_ADDRESSES, 'max_times': MAX_TIMES}
 
@@ -497,6 +545,9 @@ def main(argv=None):
     if args.notify and result['notices']:
         notify('；'.join(notice_text(n) for n in result['notices'][:3])
                + (f' 等 {len(result["notices"])} 条' if len(result['notices']) > 3 else ''))
+    if args.notify and result.get('scouts'):
+        from career.scout import mail as scout_mail
+        notify(f'新 Scout {len(result["scouts"])} 封：' + '；'.join(scout_mail.summary(s) for s in result['scouts'][:3]))
     if result.get('error'):
         if args.notify:
             notify(result['error'][:100])

@@ -13,16 +13,15 @@
 <header class="topbar">
   <a class="brand" href="#/collect">求职助手</a>
   <nav class="tabs" id="tabs">
-    <a href="#/collect" data-tab="collect">岗位提取</a>
-    <a href="#/match" data-tab="match">岗位匹配</a>
+    <a href="#/collect" data-tab="collect match">岗位管理</a>
+    <a href="#/scout" data-tab="scout">Scout管理</a>
     <a href="#/job" data-tab="job">岗位详情</a>
-    <a href="#/es" data-tab="es">ES</a>
-    <a href="#/records" data-tab="records">求职记录</a>
-    <a href="#/history" data-tab="history">历史投递</a>
+    <a href="#/es" data-tab="es es-archive">ES相关</a>
+    <a href="#/records" data-tab="records history">求职记录</a>
     <a href="#/favorites" data-tab="favorites">我的收藏</a>
   </nav>
   <div class="top-actions">
-    <button class="ghost" id="wallpaper-button" title="设置网页壁纸">壁纸</button>
+    <a class="top-link" href="#/glossary" data-tab="glossary" title="业界、企业类型、职种的图鉴">名词解释</a>
     <button class="ghost" id="tasks-button" title="后台任务">任务 <span id="task-badge" class="badge" hidden></span></button>
     <label class="provider">模型
       <select id="provider">
@@ -39,9 +38,9 @@
   </select>
   <input id="search-input" type="search" autocomplete="off" placeholder="搜索岗位、企业、ES、求职记录、日程……（按 / 键快速聚焦）">
   <button type="submit">搜索</button>
-  <nav class="tabs tabs-side" aria-label="日程与个人信息">
+  <nav class="tabs tabs-side" aria-label="日程、个人信息和设置">
     <a href="#/schedule" data-tab="schedule">日程安排</a>
-    <a href="#/profile" data-tab="profile">个人信息</a>
+    <a href="#/profile" data-tab="profile">个人信息和设置</a>
   </nav>
 </form>
 <div id="notices" class="notices" hidden></div>
@@ -49,6 +48,16 @@
   <button type="button" class="quick-nav-head" id="quick-nav-toggle" aria-expanded="true"><span class="chev" aria-hidden="true">▾</span>快速导航</button>
   <ol id="quick-nav-list"></ol>
 </nav>
+<div class="left-dock">
+<aside id="urgent-dock" class="urgent-dock" aria-label="紧急事项提醒" hidden>
+  <button type="button" class="urgent-dock-head" id="urgent-dock-toggle" aria-expanded="true"><span class="chev" aria-hidden="true">▾</span><span class="label">紧急事项</span> <span class="count" id="urgent-dock-count"></span></button>
+  <ul id="urgent-dock-list"></ul>
+</aside>
+<aside id="week-dock" class="urgent-dock week-dock" aria-label="近一周日程">
+  <button type="button" class="urgent-dock-head" id="week-dock-toggle" aria-expanded="true"><span class="chev" aria-hidden="true">▾</span><span class="label">近一周</span> <span class="count" id="week-dock-count"></span></button>
+  <ul id="week-dock-list"></ul>
+</aside>
+</div>
 <main id="view" class="view"></main>
 <aside id="console" class="console" hidden>
   <div class="console-head">
@@ -160,12 +169,14 @@
     <div class="actions"><button type="submit" value="save" id="dates-save">添加</button><button type="submit" value="cancel" class="ghost" formnovalidate>取消</button></div>
   </form>
 </dialog>
-<dialog id="wallpaper-dialog" class="dialog wide">
-  <form id="wallpaper-form">
-    <div class="card-head"><h2>壁纸</h2><button type="button" class="ghost small" id="wallpaper-cancel">取消</button></div>
-    <p class="muted small">图片以半透明的形式显示在所有页面的背景上，功能界面的透明度可单独调整。修改后立即预览，按「保存」才会保留；图片只保存在本机。</p>
+<!-- 网页壁纸：显示在「个人信息和设置」页（pages.profile 插入这张卡片） -->
+<template id="wallpaper-template">
+<div class="card" id="wallpaper-card">
+  <form id="wallpaper-form" tabindex="-1">
+    <div class="card-head"><h2>网页壁纸</h2><button type="button" class="ghost small" id="wallpaper-cancel">撤销修改</button></div>
+    <p class="muted small">图片以半透明的形式显示在所有页面的背景上，功能界面的透明度可单独调整。修改后立即预览，按「保存」才会保留，没保存就离开这个页面时恢复原来的样子；图片只保存在本机。</p>
     <div class="row wrap">
-      <label class="field" style="flex:1"><span>图片（PNG / JPEG / WebP / GIF，15MB 以内；也可以在此窗口按 ⌘V 粘贴）</span>
+      <label class="field" style="flex:1"><span>图片（PNG / JPEG / WebP / GIF，15MB 以内；也可以点一下这张卡片后按 ⌘V 粘贴）</span>
         <input type="file" name="image" accept="image/png,image/jpeg,image/webp,image/gif"></label>
       <button type="button" class="ghost small danger" id="wallpaper-delete">删除图片</button>
     </div>
@@ -190,7 +201,8 @@
     <label class="check"><input type="checkbox" name="repeat"> 平铺（图片重复排满）</label>
     <div class="actions"><button type="submit">保存</button></div>
   </form>
-</dialog>
+</div>
+</template>
 <dialog id="mypage-dialog" class="dialog wide">
   <form method="dialog" id="mypage-form">
     <h2>导入 MyPage</h2>

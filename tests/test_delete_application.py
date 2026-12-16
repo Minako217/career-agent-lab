@@ -73,3 +73,31 @@ class AnalysisFallbackTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ResetTests(unittest.TestCase):
+    setUp, tearDown = DeleteAndRenumberTests.setUp, DeleteAndRenumberTests.tearDown
+
+    def test_reset_clears_es_progress_but_keeps_analysis_and_entry(self):
+        apps.set_es_url(2, 'https://example.jp/es', path=self.db)
+        apps.log_event(2, 'es_check', 'required：需要 ES', self.db)
+        apps.mark_entered(2, path=self.db)
+        apps.set_analysis_run(2, '/runs/analysis-2', self.db)
+        apps.approve(2, path=self.db)
+        app = apps.reset(2, (self.snaps, self.reviews), self.db)
+        self.assertEqual((app['status'], app['es_url'], app['current_version'], app['approved_version']), ('draft', None, None, None))
+        self.assertEqual(app['id'], 2)
+        self.assertEqual(apps.latest_run_dir(2, self.db), '/runs/analysis-2')
+        self.assertEqual([e['action'] for e in apps.history(2, self.db)['events']], ['platform_entry', 'analysis', 'reset'])
+        self.assertFalse((self.snaps / 'app2').exists())
+        self.assertFalse((self.reviews / 'app2').exists())
+        self.assertTrue((self.snaps / 'app1').exists())  # 其他申请不受影响
+        self.assertEqual(apps.get_version(1, path=self.db)['answers'][0]['answer'], '回答1')
+        apps.add_version(2, 'llm', [{'question_id': 'q1', 'text': '自己PR'}], [{'question_id': 'q1', 'answer': '新'}], path=self.db)
+        self.assertEqual(apps.get_version(2, path=self.db)['version'], 1)  # 版本号从 1 重新开始
+
+    def test_reset_keeps_analysis_dir_recorded_only_in_versions(self):
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE es_versions SET run_dir='/runs/old' WHERE application_id=3")
+        apps.reset(3, (), self.db)
+        self.assertEqual(apps.latest_run_dir(3, self.db), '/runs/old')

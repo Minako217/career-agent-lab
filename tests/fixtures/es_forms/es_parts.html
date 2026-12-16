@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><title>エントリーシート（複数の入力欄がある設問）</title></head>
+<body>
+<h2>エントリーシート</h2>
+<form>
+  <div class="q"><div class="q-head"><span>設問 4</span> <span>必須</span><p>現時点での希望勤務地を選択してください</p></div>
+    <div class="a"><label><input type="radio" name="memo25" value="1"> 東京勤務</label>
+      <label><input type="radio" name="memo25" value="2"> 大阪勤務</label></div></div>
+  <div class="q"><div class="q-head"><span>設問 5</span> <span>必須</span><p>生年月日を入力してください</p></div>
+    <div class="a"><label><span>年</span><select name="memo28_Y"><option>--</option><option>1999</option><option>2000</option></select></label> 年
+      <label><span>月</span><select name="memo28_m"><option>--</option><option>01</option><option>02</option></select></label> 月
+      <label><span>日</span><select name="memo28_d"><option>--</option><option>01</option><option>02</option></select></label> 日</div></div>
+  <div class="q"><div class="q-head"><span>設問 6</span><p>希望する職種を第2希望まで選んでください</p></div>
+    <div class="a"><label>第1希望<select name="job1"><option>--</option><option>SE</option><option>PG</option></select></label>
+      <label>第2希望<select name="job2"><option>--</option><option>SE</option><option>PG</option></select></label></div></div>
+  <div class="q"><div class="q-head"><span>設問 7</span><p>自己PRを400文字以内で入力してください</p></div>
+    <div class="a"><textarea name="pr"></textarea></div></div>
+  <!-- 复选框一项一个 name（enq306[0]…），input 本身隐藏，选项文字在旁边的 span 里 -->
+  <dl><dt><span>◆</span>興味がある仕事（職種）<br>（複数選択可）</dt>
+    <dd><ul>
+      <li><span class="cb"><input type="checkbox" name="enq306[0]" value="1" style="display:none"></span><span onclick="this.previousElementSibling.firstElementChild.click()">営業</span></li>
+      <li><span class="cb"><input type="checkbox" name="enq306[1]" value="3" style="display:none"></span><span onclick="this.previousElementSibling.firstElementChild.click()">開発</span></li>
+      <li><span class="cb"><input type="checkbox" name="enq306[2]" value="6" style="display:none"></span><span onclick="this.previousElementSibling.firstElementChild.click()">決めかねている</span></li>
+    </ul></dd></dl>
+  <!-- 去掉序号后同名、但题目不同：仍是两道题 -->
+  <dl><dt>説明会に参加しましたか</dt><dd><label><input type="checkbox" name="q9_1" value="1">参加した</label></dd></dl>
+  <dl><dt>今後のイベント案内を希望しますか</dt><dd><label><input type="checkbox" name="q9_2" value="1">希望する</label></dd></dl>
+</form>
+</body></html>

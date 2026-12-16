@@ -70,6 +70,19 @@ class ScheduleTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '登录'):
             schedule.page_text('https://mail.google.com/mail/u/0/#inbox/abc')
 
+    def test_japanese_time_formats_and_duration_fallback(self):
+        mail = '開催日：12月8日（火）17時〜（約120分）\nオンライン（Teams）'
+        events = [
+            {'company': 'サンプル情報', 'kind': '说明会', 'date': '2026-12-08', 'start_time': '', 'end_time': '',
+             'location': 'Teams', 'note': '线上；约120分钟', 'evidence': '12月8日（火）17時〜（約120分）'},
+            {'company': 'テスト', 'kind': '面谈', 'date': '2026-12-09', 'start_time': '１７：００', 'end_time': '午後7時',
+             'location': '', 'note': '', 'evidence': '12月8日（火）17時〜（約120分）'},
+        ]
+        cands, dropped = schedule.validate_candidates(events, mail)
+        self.assertEqual(dropped, [])
+        self.assertEqual((cands[0]['start_time'], cands[0]['end_time']), ('17:00', '19:00'))
+        self.assertEqual((cands[1]['start_time'], cands[1]['end_time']), ('17:00', '19:00'))
+
 
 class JobDateTests(unittest.TestCase):
     def test_candidates_from_platform_batches(self):

@@ -1,4 +1,4 @@
-"""求职记录 → 等待结果的邮件检查：要检查的邮箱、每天的检查时刻、立即检查、网页上方的通知。"""
+"""求职记录 → 邮件检查：要检查的邮箱、每天的检查时刻、是否同时找出新 Scout、立即检查、网页上方的通知。"""
 
 from fastapi import APIRouter
 
@@ -12,6 +12,7 @@ class SettingsBody(Form):
     addresses: list[str] = []
     times: list[str] = []
     enabled: bool = True  # 是否安装每日定时
+    scouts: bool = True  # 是否同时从通知邮件找出新 Scout
 
 
 @router.get('', summary='邮件检查的设置、定时、上次结果')
@@ -44,14 +45,14 @@ def dismiss(notice_id: int):
 @router.post('/run', summary='立即检查一次（后台任务）')
 def run():
     from career.jobs import mail_watch
-    return task_view(TASKS.start('mail-watch', '检查等待结果的企业邮件', lambda: mail_watch.run(svc.DEFAULT_DB),
+    return task_view(TASKS.start('mail-watch', '检查邮件（等待结果的企业、新 Scout）', lambda: mail_watch.run(svc.DEFAULT_DB),
                                  exclusive='mail-watch'))
 
 
 @router.post('/settings', summary='保存要检查的邮箱和每天的检查时刻，并开启或关闭定时')
 def save_settings(body: SettingsBody):
     from career.jobs import mail_watch
-    settings = mail_watch.save_settings(body.addresses, body.times)
+    settings = mail_watch.save_settings(body.addresses, body.times, scouts=body.scouts)
     if body.enabled:
         mail_watch.install(settings['times'])
     else:

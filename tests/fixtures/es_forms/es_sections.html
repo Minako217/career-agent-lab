@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><title>WEB履歴書（分组小标题不是 h 标签）</title></head>
+<body>
+<form>
+  <div class="ttl">現住所　※海外在住の方は<input type="button" value="こちら">を押して下さい</div>
+  <dl><dt>◆郵便番号<br>（半角数字７桁のみ）</dt>
+    <dd><span>例 （ 111-0000 ）</span><br><input name="gyubin1" size="3"> - <input name="gyubin2" size="4"></dd></dl>
+  <dl><dt>アパート・マンション名・番号<br>（全角入力のみ）</dt><dd><span>例 （ 日本マンション１０１ ）</span><br><input name="gadrs2"></dd></dl>
+  <div class="ttl">休暇中(ご実家)の連絡先</div>
+  <dl><dt>郵便番号<br>（半角数字７桁のみ）</dt><dd><input name="kyubin1" size="3"> - <input name="kyubin2" size="4"></dd></dl>
+  <dl><dt>アパート・マンション名・番号<br>（全角入力のみ）</dt><dd><input name="kadrs2"></dd></dl>
+  <div class="ttl">学歴について教えてください</div>
+  <p>※学部学科も入力してください</p>
+  <dl><dt>大学・専門学校の時 （200文字以内）</dt><dd><input name="enq176"></dd></dl>
+  <!-- 一道题有好几个下拉框，题目都来自 <dt>；下拉框是自制样式（原生 select 隐藏，旁边显示「-▼-」） -->
+  <dl><dt>◆高校入卒の年月</dt><dd>＜高校入卒の年月＞<br>
+    入学 <span><select name="enq163[0]" style="display:none"><option>-▼-</option><option>2004</option><option>2005</option></select><span>-▼-</span></span> 年
+    <span><select name="enq163[1]" style="display:none"><option>-▼-</option><option>01</option><option>02</option></select><span>-▼-</span></span> 月<br><br>
+    卒業 <span><select name="enq163[2]" style="display:none"><option>-▼-</option><option>2006</option><option>2007</option></select><span>-▼-</span></span> 年
+    <span><select name="enq163[3]" style="display:none"><option>-▼-</option><option>01</option><option>02</option></select><span>-▼-</span></span> 月
+    <span><select name="enq163[4]" style="display:none"><option>-▼-</option><option>卒業（修了）</option><option>卒業（修了）見込み</option><option>中退</option></select><span>-▼-</span></span>
+  </dd></dl>
+  <!-- 同一个题目分在两行：年・月一行，资格名一行 -->
+  <dl><dt>取得免許・資格【１】</dt><dd><select name="enq148[0]"><option>-▼-</option><option>2002</option></select> 年
+    <select name="enq148[1]"><option>-▼-</option><option>01</option></select> 月</dd></dl>
+  <dl><dt>取得免許・資格【１】</dt><dd><input name="enq153"></dd></dl>
+</form>
+</body></html>

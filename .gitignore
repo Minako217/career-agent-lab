@@ -9,6 +9,7 @@ data/*.sqlite3
 data/*.sqlite3-wal
 data/*.sqlite3-shm
 data/web/
+data/company_logos/
 data/acceptance/
 previews/*/jobs_preview.sqlite3
 

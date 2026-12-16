@@ -34,7 +34,7 @@ TRANSITIONS = {
     'withdrawn': {'draft'},
 }
 SOURCES = ('llm', 'user_upload')
-HARD_ISSUES = ('超过长度上限', '低于长度下限')
+HARD_ISSUES = ('超过长度上限', '低于长度下限', '不是页面上的选项')
 PLACEHOLDER = '【待补充'
 
 
@@ -367,6 +367,31 @@ def reopen(ref, note=None, path=DEFAULT_DB):
     with transaction(path) as db:
         app = _fetch(db, ref)
         return _move(db, app, 'draft', 'reopen', note=note, approved_version=None)
+
+
+KEEP_ON_RESET = ('analysis', 'platform_entry')  # 岗位分析（JD 的分析，不是 ES 进度）与平台应募记录（防止重复应募）
+
+
+def reset(ref, folder_roots=(), path=DEFAULT_DB):
+    """重置 ES 流程：清除 ES 判断、ES 入口、页面快照、各 ES 版本与审核/填写/提交状态，回到「准备中」。
+    保留申请本身（编号不变）、岗位分析结果和平台应募记录。folder_roots 下的 app<ID> 文件夹（快照、修改表）一起删除。"""
+    import shutil
+    with transaction(path) as db:
+        app = _fetch(db, ref)
+        run = db.execute('SELECT run_dir FROM es_versions WHERE application_id=? AND run_dir IS NOT NULL ORDER BY version DESC LIMIT 1',
+                         (app['id'],)).fetchone()
+        analysis = app.get('analysis_run_dir') or (run['run_dir'] if run else None)  # 旧记录的分析目录记在版本里，删版本前先留下
+        db.execute('DELETE FROM es_versions WHERE application_id=?', (app['id'],))
+        db.execute(f"DELETE FROM application_events WHERE application_id=? AND action NOT IN ({','.join('?' * len(KEEP_ON_RESET))})",
+                   (app['id'], *KEEP_ON_RESET))
+        stamp = now()
+        db.execute('UPDATE applications SET status=?, es_url=NULL, current_version=NULL, approved_version=NULL, submitted_at=NULL, '
+                   'analysis_run_dir=?, updated_at=? WHERE id=?', ('draft', analysis, stamp, app['id']))
+        db.execute('INSERT INTO application_events(application_id,action,from_status,to_status,note,at) VALUES (?,?,?,?,?,?)',
+                   (app['id'], 'reset', app['status'], 'draft', '本人在网页上重置了所有状态', stamp))
+    for root in map(Path, folder_roots):
+        shutil.rmtree(root / f"app{app['id']}", ignore_errors=True)
+    return get_application(app['id'], path)
 
 
 def delete_and_renumber(ref, folder_roots=(), path=DEFAULT_DB):

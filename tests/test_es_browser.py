@@ -6,6 +6,7 @@ import stat
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 from career.es import applications as apps
 from career.es import es_browser as eb
@@ -67,6 +68,18 @@ class StartUrlTests(unittest.TestCase):
             self.assertEqual(eb.start_url('https://platform.test/job/1', db)[0], 'https://company.test/es')
             with self.assertRaises(ValueError):
                 eb.start_url('志望動機', db)
+
+    def test_scout_jobs_open_the_original_scout_page(self):
+        # 岗位库里 Scout 岗位的键 https://scout.local/… 不是网址：打开那封 Scout 的原页面，没有记录时报错
+        with tempfile.TemporaryDirectory() as t:
+            db = Path(t) / 'jobs.sqlite3'
+            app = apps.ensure_application({'url': 'https://scout.local/tech_offer/52', 'title': 'SE', 'company': 'C'}, db)
+            with patch('career.scout.store.scout_page_url', return_value='https://app.techoffer.jp/offer/1') as found:
+                self.assertEqual(eb.start_url(str(app['id']), db)[0], 'https://app.techoffer.jp/offer/1')
+            found.assert_called_once_with('https://scout.local/tech_offer/52', db)
+            with patch('career.scout.store.scout_page_url', return_value=''), self.assertRaisesRegex(ValueError, 'Scout 原页面'):
+                eb.start_url(str(app['id']), db)
+            self.assertEqual(eb.job_page_url('https://platform.test/job/1', db), 'https://platform.test/job/1')
 
 
 class BrowserTests(unittest.TestCase):

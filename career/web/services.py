@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 from career import apply as flow
 from career.core import profile_manager as pm
 from career.core.paths import PRIVATE, ROOT
+from career.core.textnorm import squash
 from career.es import applications as apps
 from career.es import es_review
 from career.es.es_capture import SNAPSHOT_ROOT
@@ -391,6 +392,41 @@ def delete_application(app_id, running_tasks=()):
     return apps.delete_and_renumber(app_id, (SNAPSHOT_ROOT, es_review.REVIEW_ROOT), DEFAULT_DB)
 
 
+def application_archive_source(app):
+    version = app.get('approved_version') or app.get('current_version')
+    return version, f"ES 申请 {app['id']} 的版本 {version}"
+
+
+def archived_id(app):
+    """这个申请当前（已批准或最新）版本已保存的 ES 存档 id；没有时为 None。"""
+    from career.es import archive
+    version, source = application_archive_source(app)
+    return archive.find(app['job_url'], source, DEFAULT_DB) if version else None
+
+
+def archive_application(app_id):
+    """把 ES 申请的已批准版本（没有时为最新版本）保存到 ES 存档；同一版本已保存过时不重复保存。返回 (存档 id, 是否新保存)。"""
+    from career.es import archive
+    app = apps.get_application(app_id, DEFAULT_DB)
+    version, source = application_archive_source(app)
+    if not version:
+        raise ValueError('这个申请还没有 ES 版本，没有可以存档的内容')
+    if existing := archive.find(app['job_url'], source, DEFAULT_DB):
+        return existing, False
+    v = apps.get_version(app_id, version, DEFAULT_DB)
+    note = f"{app['submitted_at'][:10]} 提交" if app.get('submitted_at') else None
+    saved = archive.add({'company': app.get('company') or '（未填写企业）', 'title': app.get('title'), 'job_url': app['job_url'], 'note': note},
+                        archive.from_version(v['questions'], v['answers']), source, DEFAULT_DB)
+    return saved['id'], True
+
+
+def reset_application(app_id, running_tasks=()):
+    """重置 ES 申请的所有状态（保留岗位分析）；有 ES 相关的后台任务在运行时拒绝。"""
+    if running_tasks:
+        raise ValueError(f'「{running_tasks[0].title}」仍在运行，结束后再重置')
+    return apps.reset(app_id, (SNAPSHOT_ROOT, es_review.REVIEW_ROOT), DEFAULT_DB)
+
+
 def job_detail(url):
     jobs = find_jobs(url, default_databases())
     if len(jobs) != 1:
@@ -485,6 +521,58 @@ def application_list():
     return apps.list_applications(path=DEFAULT_DB)
 
 
+SOURCE_LABELS = {'browser': '浏览器', 'screenshot': '截图', 'mail': '邮件'}
+KIND_LABELS = {'essay': '作文', 'short': '简答', 'choice': '选择', 'personal': '个人信息', 'unknown': '未识别'}
+
+
+def question_preview(snapshots):
+    """读取到的全部题目（各页最新快照）：标题、题型、选项、提示、字数、必填；作文/简答/选择题可以勾选「根据我的信息自动填写」，
+    个人信息栏和未识别的栏只列出（由本人填写，不发送给模型）。"""
+    items = []
+    for snap in snapshots:
+        source = snap.get('source') or 'browser'
+        for f in snap['fields']:
+            label = (f.get('label') or '').strip()
+            context = re.sub(r'\s+', ' ', f.get('context') or '').strip()
+            options = f.get('options') or []
+            hint = (f.get('help') or f.get('placeholder') or '').strip()
+            if options and (not label or squash(label) == squash(''.join(options))):
+                # 单选组、下拉框常没有 label（或 label 只是选项连在一起）：题目取所在行去掉选项后的文字（如「性別* 男性 女性」→「性別」）
+                head = context
+                for option in options:
+                    head = head.replace(option, ' ')
+                label, context = re.sub(r'\s+', ' ', head).strip(' ：:*＊※'), ''
+            if f.get('part') is not None:  # 一道题中的一栏（年・月・日）：所在行只有这一栏的标签
+                context = ''
+            if options:  # 所在行里的选项文字（自制下拉框显示的「-▼-」、复选框旁的「営業」）不是提示
+                context = ' '.join(w for w in context.split() if w not in set(options))
+            if not hint and context and context != label and len(context) <= 300:  # 所在行的说明文字（如「400字以内で入力してください」）
+                hint = context.replace(label, '').strip(' ：:') if label else context
+            items.append({'ref': f['ref'], 'kind': f['kind'], 'kind_label': KIND_LABELS.get(f['kind'], f['kind']),
+                          'text': label, 'hint': hint, 'section': f.get('section') or '', 'options': f.get('options') or [],
+                          # 一道题有多个输入框时：所属题目和这一栏的标签（网页上合并为一道题显示）
+                          'question': f.get('question') or '', 'part': f.get('part') or '',
+                          # 同一题目下的几栏分行：第几行、行名称（「入学」「年月」）、这一栏后面的单位（「年」「月」）
+                          'part_line': f.get('part_line'), 'part_row': f.get('part_row') or '', 'part_unit': f.get('part_unit') or '',
+                          'required': bool(f.get('required')), 'visible': f.get('visible', True) is not False,
+                          'min_length': f.get('min_length'), 'max_length': f.get('max_length'), 'unit': f.get('unit'),
+                          'page_index': snap['page_index'], 'source': source, 'source_label': SOURCE_LABELS.get(source, source),
+                          'fillable': bool(f.get('locator')), 'selectable': f['kind'] in es_review.DRAFT_KINDS})
+    return items
+
+
+def web_steps(p):
+    """网页上的流程：读取题目 → 起草 → 审核 → 填写（或复制到官网）→ 提交。"""
+    version, status = p['version'], p['status']
+    reached = {'approved': {'review'}, 'filled': {'review', 'fill'}, 'submitted': {'review', 'fill', 'submit'}}.get(status, set())
+    return [{'key': 'questions', 'label': '读取题目', 'done': bool(p['snapshots']), 'detail': f"{len(p['snapshots'])} 页" if p['snapshots'] else ''},
+            {'key': 'draft', 'label': '选题并起草', 'done': bool(version),
+             'detail': f"v{version['version']}（{'AI 起草' if version['source'] == 'llm' else '本人修改'}）" if version else ''},
+            {'key': 'review', 'label': '审核', 'done': 'review' in reached, 'detail': ''},
+            {'key': 'fill', 'label': '填写到官网', 'done': 'fill' in reached, 'detail': ''},
+            {'key': 'submit', 'label': '本人提交', 'done': 'submit' in reached, 'detail': ''}]
+
+
 def application_detail(app_id):
     p = flow.progress(app_id, DEFAULT_DB, SNAPSHOT_ROOT)
     step = flow.next_step(p)
@@ -494,18 +582,30 @@ def application_detail(app_id):
     if version:
         answers = {a['question_id']: a for a in version['answers']}
         answered = {a['question_id'] for a in version['answers']}
-        review = {'version': version['version'], 'source': version['source'], 'note': version.get('note'),
-                  # 截图读取的题目没有输入框信息，不能自动填写
+        note = version.get('note') or ''
+        review = {'version': version['version'], 'source': version['source'], 'note': note,
+                  'style': (re.search(r'写法：([^；]+)', note) or [None, ''])[1],
+                  'adaptation': (re.search(r'针对该企业：([^；]+)', note) or [None, ''])[1],
+                  # 截图、邮件读取的题目没有输入框信息，不能自动填写
                   'fillable': all(q.get('locator') for q in version['questions'] if q['question_id'] in answered),
                   'problems': apps.blocking_problems(version['answers']),
                   'questions': [dict({k: q.get(k) for k in ('question_id', 'text', 'help', 'required', 'min_length',
-                                                           'max_length', 'unit', 'skipped_reason', 'page_index')},
+                                                           'max_length', 'unit', 'skipped_reason', 'page_index', 'field_type')},
+                                     kind=q.get('kind') or 'essay', options=q.get('options') or [],
                                      answer=answers.get(q['question_id'])) for q in version['questions']]}
-    return {'application': p['app'], 'status': p['status'], 'steps': [
-                {'key': k, 'label': label, 'done': done, 'detail': detail} for k, label, done, detail in flow.step_marks(p)],
+    try:
+        snapshots = es_review.latest_snapshots(app_id, SNAPSHOT_ROOT)
+    except ValueError:
+        snapshots = []
+    from career.es import lessons
+    return {'application': p['app'], 'status': p['status'], 'steps': web_steps(p),
             'next': step if isinstance(step, str) else None, 'stop': step[1] if isinstance(step, tuple) else None,
             'stale_snapshot': p['stale_snapshot'], 'snapshots': [Path(s).name for s in p['snapshots']],
-            'review': review, 'events': history['events'][-30:],
+            'questions': question_preview(snapshots),
+            # 当前版本起草了哪些题（题目预览里默认勾选它们）
+            'drafted_refs': [q.get('field_ref') for q in version['questions']] if version else [],
+            'review': review, 'events': history['events'][-30:], 'archive_id': archived_id(p['app']) if version else None,
+            'lessons': lessons.current(DEFAULT_DB),
             # 「调整AI写法」可选的写法
             'styles': [{'key': k, 'label': label, 'rule': rule} for k, (label, rule) in es_review.STYLES.items()]}
 
@@ -580,6 +680,35 @@ def job_split(text, platform, source_url=''):
     return result
 
 
+def es_mail_search(app_id, address=None):
+    """后台任务：在 Gmail（只读）中按企业名搜索邮件，列出供本人选择（不保存）。"""
+    from career.es import es_mail
+    app = apps.get_application(app_id, DEFAULT_DB)
+    return es_mail.search(app['company'] or '', [address] if address else None)
+
+
+def es_mail_read(app_id, text):
+    """后台任务：邮件正文 → 候选题目（不保存），与截图读取相同的核对流程。"""
+    from career.es import es_mail
+    apps.get_application(app_id, DEFAULT_DB)
+    text = es_mail.check_text(text)
+    print(f'正在从邮件正文（{len(text)} 字）中读取 ES 题目……', flush=True)
+    client_ctx, config = model_session()
+    with client_ctx as client:
+        result = es_mail.read(client, config, text)
+    print(f"识别到 {len(result['questions'])} 道题。请在页面上核对、修改后保存。"
+          + (f"邮件里有 {len(result['links'])} 个链接，可以登记为 ES 页面后用浏览器读取。" if result['links'] else ''))
+    return result
+
+
+def lessons_summarize():
+    """后台任务：从「历史投递」中留有 ES 的投递重新总结拒信经验教训。"""
+    from career.es import lessons
+    client_ctx, config = model_session()
+    with client_ctx as client:
+        return lessons.summarize(client, config, DEFAULT_DB, out=lambda m: print(m, flush=True))
+
+
 def es_screenshot_read(app_id, images):
     """后台任务：ES 截图 → 候选题目（不保存）。截图在结束后删除。"""
     from career.es import es_screenshot
@@ -638,6 +767,33 @@ def hr_chat(messages, app_id=None, job_url=None, analysis=None, language='ja', c
         return hr_view.chat(client, config, messages, ctx, analysis, language)
 
 
+def glossary_detail(entry_id, refresh=False):
+    """业界・企业类型・职种的详细介绍：已保存时直接返回，不创建模型客户端；否则请求所选模型（只发送条目名称和简介）。"""
+    from career.jobs import glossary
+    glossary.entry(entry_id)  # 先校验条目，再启动模型
+    if not refresh and (hit := glossary.saved_details([entry_id], DEFAULT_DB).get(entry_id)):
+        return {**hit, 'cached': True}
+    client_ctx, config = model_session()
+    with client_ctx as client:
+        return glossary.explain(client, config, entry_id, DEFAULT_DB, refresh=True)
+
+
+def company_profile(company):
+    from career.jobs import company_info
+    return company_info.profile(company, DEFAULT_DB)
+
+
+def company_detail(company, refresh=False):
+    """企业的详细介绍：已保存时直接返回，不创建模型客户端；否则请求所选模型（只发送企业名、基本信息和公开岗位的正文摘录）。"""
+    from career.jobs import company_info
+    key, _, _ = company_info.gather(company, DEFAULT_DB)  # 先校验企业名，再启动模型
+    if not refresh and (hit := company_info.saved_detail(key, DEFAULT_DB)):
+        return {**hit, 'cached': True}
+    client_ctx, config = model_session()
+    with client_ctx as client:
+        return company_info.explain(client, config, company, DEFAULT_DB, refresh=True)
+
+
 def assist_translate(text, source, target):
     from career.es import assistant
     if not (text or '').strip():
@@ -647,11 +803,16 @@ def assist_translate(text, source, target):
         return assistant.translate(client, config, text, source, target)
 
 
-def es_draft(app_id, style=None):
-    es_review.style_text(style)  # 先校验写法，再启动模型
+def es_draft(app_id, style=None, refs=None):
+    """起草勾选的题目：历史投递有变化时先总结拒信经验教训，再以 HR 视角按这家企业调整写法起草。"""
+    from career.es import lessons
+    es_review.style_text(style)  # 先校验写法和所选题目，再启动模型
+    es_review.selected_questions(es_review.latest_snapshots(app_id, SNAPSHOT_ROOT), refs)
+    say = lambda m: print(m, flush=True)
     client_ctx, config = model_session()
     with client_ctx as client:
-        es_review.draft(app_id, client, config, DEFAULT_DB, style=style)
+        learned = lessons.for_draft(client, config, DEFAULT_DB, out=say)
+        es_review.draft(app_id, client, config, DEFAULT_DB, style=style, refs=refs, lessons=learned, out=say)
     print('起草完成：请在审核区逐题检查。')
     return 0
 
@@ -673,9 +834,9 @@ def save_edits(app_id, base_version, edited):
         if qid in previous and text == previous[qid]['answer'].strip():
             answers.append(previous[qid])
             continue
-        count, issues = es_review.measure(text, q)
+        text, count, issues = es_review.check_answer(text, q)
         answers.append({'question_id': qid, 'answer': text, 'fact_ids': [], 'missing_facts': [],
-                        'issues': issues, 'length': count})
+                        'issues': issues, 'length': count, 'hr_focus': previous.get(qid, {}).get('hr_focus', '')})
     if not changed:
         return current['version']
     if not answers:
@@ -708,6 +869,62 @@ def profile_view():
             'sources': [{'source_name': s.get('source_name'), 'created_at': s.get('created_at')} for s in profile.get('sources', [])],
             'audit': pm.audit(profile), 'hash': pm.digest(profile), 'labels': PREFERENCE_LABELS,
             'pending': pending_proposals(profile)}
+
+
+def _plain(value):
+    """偏好值 → 一行可读文字（Markdown 导出用）。"""
+    if isinstance(value, bool):
+        return '是' if value else '否'
+    if isinstance(value, list):
+        return '、'.join(_plain(v) for v in value) or '（无）'
+    if isinstance(value, dict):
+        return '；'.join(f'{k}：{_plain(v)}' for k, v in value.items()) or '（无）'
+    return str(value) if value not in (None, '') else '（未填写）'
+
+
+def profile_export(include_sources=False, profile=None):
+    """导出已确认的个人档案，给其他软件使用：返回 dict（JSON 导出的内容）。
+    含个人事实、求职偏好（附中文说明）、待核实事项和待回答的问题；include_sources 时附上导入时的原始简历文字。
+    不含还没确认的变更预览，也不含 ES、求职记录等其他数据。"""
+    profile = profile or pm.initialize()
+    prefs = profile.get('preferences') or {}
+    data = {
+        'format': 'career-agent-profile', 'format_version': 1,
+        'exported_at': datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds'),
+        'profile_updated_at': profile.get('updated_at'),
+        'facts': [{k: f[k] for k in ('id', 'text', 'confirmed', 'valid_until', 'source', 'evidence') if k in f}
+                  for f in profile.get('facts') or []],
+        'preferences': {k: prefs[k] for k in PREFERENCE_LABELS if k in prefs},
+        'preference_labels': PREFERENCE_LABELS,
+        'pending_verification': prefs.get('pending_verification') or [],
+        'missing_fields': prefs.get('missing_fields') or [],
+        'open_questions': profile.get('open_questions') or [],
+    }
+    if include_sources:
+        data['sources'] = [{'name': s.get('source_name'), 'created_at': s.get('created_at'), 'text': s.get('source_text') or ''}
+                           for s in profile.get('sources') or []]
+    return data
+
+
+def profile_export_markdown(data):
+    """导出内容 → Markdown（方便直接粘贴给其他 AI 或文档软件）。"""
+    lines = ['# 个人信息', '', f"导出时间：{data['exported_at']}　档案更新：{data.get('profile_updated_at') or '-'}", '',
+             '## 个人事实', '']
+    for f in data['facts']:
+        extra = [x for x in (None if f.get('confirmed', True) else '未确认', f.get('valid_until') and f"有效至 {f['valid_until']}") if x]
+        lines.append(f"- {f['text']}" + (f"（{'，'.join(extra)}）" if extra else ''))
+    if not data['facts']:
+        lines.append('（无）')
+    lines += ['', '## 求职偏好', '']
+    for key, label in data['preference_labels'].items():
+        if key in data['preferences']:
+            lines.append(f"- **{label}**：{_plain(data['preferences'][key])}")
+    for title, key in (('待核实', 'pending_verification'), ('还没有填写的项', 'missing_fields'), ('待回答的问题', 'open_questions')):
+        if data.get(key):
+            lines += ['', f'## {title}', ''] + [f'- {_plain(x)}' for x in data[key]]
+    for s in data.get('sources') or []:
+        lines += ['', f"## 原始资料：{s.get('name') or '-'}（{s.get('created_at') or '-'}）", '', s['text'].strip()]
+    return '\n'.join(lines) + '\n'
 
 
 def pending_proposals(profile):
@@ -917,10 +1134,64 @@ def history_snapshot(submission):
     return snapshot
 
 
+def _records_data():
+    """求职记录（附岗位详情与 ES 申请）和历史投递（含快照）。"""
+    from career.jobs import history, submissions
+    subs = submissions.list_submissions(DEFAULT_DB)
+    rows = master_rows([s['job_url'] for s in subs if s.get('job_url')], DEFAULT_DB)
+    found = [r for r in rows if r]
+    tags = iter(job_tags(found, DEFAULT_DB)) if found else iter(())
+    details = {}
+    for row in rows:
+        if row:
+            details[row['url']] = {'job': row, 'steps': categories.selection_steps(row), **next(tags)}
+    current = []
+    for s in subs:
+        detail = details.get(canonical_url(s['job_url'])) if s.get('job_url') else None
+        app = apps.find_application(s['job_url'], DEFAULT_DB) if s.get('job_url') else None
+        current.append((s, detail, app))
+    archived = [history.get(h['id'], DEFAULT_DB) for h in history.list_history(DEFAULT_DB)]
+    return current, archived
+
+
+def records_export(lang='zh'):
+    """求职记录 + 历史投递 → Excel（投递一览；每家已收到拒信的企业一张 ES 题目与写法记录表）。返回 (文件名, 字节)。
+    lang='ja'：日文版，中文文字用已保存的译文（没有译文的保留中文，不调用模型）。"""
+    from career.jobs import records_export as export
+    current, archived = _records_data()
+    translations = export.saved_translations(DEFAULT_DB) if lang == 'ja' else None
+    return export.filename(lang), export.build(current, archived, lang, translations)
+
+
+def records_export_pending():
+    """日文版还需要模型翻译的中文文字：段数与字数。"""
+    from career.jobs import records_export as export
+    texts = export.untranslated(*_records_data(), DEFAULT_DB)
+    return {'count': len(texts), 'chars': sum(map(len, texts))}
+
+
+def records_export_translate():
+    """后台任务：把日文版里还没有译文的中文文字交给模型翻译并保存（ES 的题目和回答不发送）。"""
+    from career.jobs import records_export as export
+    texts = export.untranslated(*_records_data(), DEFAULT_DB)
+    if not texts:
+        print('没有需要翻译的中文文字，可以直接导出日文版。')
+        return 0
+    print(f'需要翻译 {len(texts)} 段中文文字（共 {sum(map(len, texts))} 字）。', flush=True)
+    client_ctx, config = model_session()
+    with client_ctx as client:
+        saved = export.translate_missing(client, config, texts, DEFAULT_DB, out=lambda m: print(m, flush=True))
+    left = len(export.untranslated(*_records_data(), DEFAULT_DB))
+    print(f'已保存 {saved} 段译文' + (f'；还有 {left} 段没有译文，导出时保留中文。' if left else '。日文版已可以导出。'))
+    return 0
+
+
 def reject_submission(sub_id):
     """已收到拒信：保存快照到历史投递，并从求职记录中删除。"""
-    from career.jobs import history, submissions
+    from career.jobs import history, submissions, urgent
     submission = next((s for s in submissions.list_submissions(DEFAULT_DB) if s['id'] == sub_id), None)
     if submission is None:
         raise LookupError(f'没有求职记录 {sub_id}')
-    return {'history_id': history.archive(submission, history_snapshot(submission), DEFAULT_DB)}
+    history_id = history.archive(submission, history_snapshot(submission), DEFAULT_DB)
+    urgent.drop_pending(sub_id, DEFAULT_DB)  # 不再需要准备
+    return {'history_id': history_id}
